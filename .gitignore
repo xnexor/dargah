@@ -1,0 +1,4 @@
+/dargah
+/out/
+*.json
+!go.mod
