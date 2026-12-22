@@ -9,11 +9,12 @@ Dargah is an original codebase written in Go, using only the standard
 library. It compiles to a single static binary and is designed for
 small VPS hosts.
 
-> Status: **v0.2.0 — panel complete, not yet deployed.** The web panel
-> (password login, services and SNI routes, add/delete, transactional
-> apply) is implemented and tested locally. The installer, certificate
-> management and fake-site templates are still on the roadmap and land
-> before any real deployment.
+> Status: **v0.3.0 — panel and installer complete, not yet deployed.**
+> The web panel (password login, services and SNI routes, add/delete,
+> transactional apply), the installer/uninstaller and the bundled
+> fake-site template are implemented and tested locally, including
+> against a real nginx in an isolated prefix. Certificate management
+> is still on the roadmap and lands before any real deployment.
 
 ## Why a front?
 
@@ -93,6 +94,59 @@ configurable under the `nginx` key in `dargah.json`. A `dry_run` flag
 skips the test/reload commands for local development only — never use
 it on a real server.
 
+## Install
+
+Requirements: nginx built with `--with-stream`,
+`--with-stream_ssl_preread_module` and `--with-http_ssl_module` (distro
+dynamic stream modules are also accepted), and the front/gateway/fake/
+panel ports free. The installer checks all of this before changing
+anything and stops with a clear message if something is missing.
+
+```sh
+go build -o dargah ./cmd/dargah
+sudo ./dargah install --dry-run   # print the plan, change nothing
+sudo ./dargah install
+sudo dargah set-password --config /etc/dargah/dargah.json
+```
+
+Install lays down:
+
+- binary at `/usr/local/bin/dargah`;
+- config at `/etc/dargah/dargah.json` (mode `0600`), generated configs
+  next to it (`stream.conf`, `gateway.conf` — safe placeholders until
+  the first apply);
+- backups in `/var/lib/dargah/backups`;
+- the bundled fake site in `/var/www/dargah-fake`, only if that
+  directory is empty — operator files are never overwritten;
+- a systemd unit `dargah-panel` (panel on `127.0.0.1:18080` only);
+- marker-delimited includes in `nginx.conf`: the stream include at top
+  level, the gateway include inside `http { ... }`. `nginx.conf` is
+  backed up first, `nginx -t` must pass, and any failure rolls every
+  change back. If the `nginx.conf` structure is ambiguous (no `http`
+  block, several, or an existing `stream` block) the installer refuses
+  to edit it and says why.
+
+Re-running `install` is safe: the config, panel password and user
+files are preserved, includes are not duplicated. After installing,
+configure certificates (a separate step) and run
+`dargah apply --config /etc/dargah/dargah.json`.
+
+For testing without root, `--destdir DIR` installs everything under a
+prefix and skips systemctl:
+
+```sh
+./dargah install --destdir /tmp/dargah-root --nginx-conf /tmp/dargah-root/etc/nginx/nginx.conf
+```
+
+Uninstall removes the includes, unit and binary, validates with
+`nginx -t`, and keeps config, certificates, backups and the fake
+site. `--purge` removes those too, after confirmation:
+
+```sh
+sudo dargah uninstall           # keep data
+sudo dargah uninstall --purge   # remove everything (asks first)
+```
+
 ## Roadmap
 
 - [x] Config core (atomic writes, validation)
@@ -100,9 +154,9 @@ it on a real server.
 - [x] Panel: password login, services/routes, add/delete
 - [x] Panel authentication (PBKDF2 password hash, signed sessions)
 - [x] Transactional apply: backup → `nginx -t` → reload → rollback
-- [ ] Fake-site templates
+- [x] Fake-site templates
 - [ ] Certificate management (Let's Encrypt, HTTP-01 + Cloudflare DNS-01)
-- [ ] Installer with the same backup/rollback discipline
+- [x] Installer with the same backup/rollback discipline
 - [ ] Stats from nginx logs; autoban + honeypot
 - [ ] Telegram status bot (operator's own token, allow-listed chats only)
 - [ ] Encrypted backups (local + optional offsite)

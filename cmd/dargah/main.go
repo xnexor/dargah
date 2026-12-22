@@ -16,11 +16,12 @@ import (
 	"github.com/xnexor/dargah/internal/apply"
 	"github.com/xnexor/dargah/internal/auth"
 	"github.com/xnexor/dargah/internal/config"
+	"github.com/xnexor/dargah/internal/install"
 	"github.com/xnexor/dargah/internal/nginx"
 	"github.com/xnexor/dargah/internal/web"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -41,6 +42,10 @@ func main() {
 		err = cmdApply(os.Args[2:])
 	case "serve":
 		err = cmdServe(os.Args[2:])
+	case "install":
+		err = cmdInstall(os.Args[2:])
+	case "uninstall":
+		err = cmdUninstall(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -60,7 +65,9 @@ commands:
   set-password  set the panel password (DARGAH_PANEL_PASSWORD or stdin)
   generate      render nginx stream/http configs from the config file
   apply         transactionally apply: backup -> nginx -t -> reload -> rollback
-  serve         run the web panel`)
+  serve         run the web panel
+  install       install binary, config, fake site, systemd unit, nginx includes
+  uninstall     remove includes, unit and binary (keeps config; --purge removes all)`)
 }
 
 func cmdInitConfig(args []string) error {
@@ -205,4 +212,38 @@ func cmdServe(args []string) error {
 	}
 	fmt.Printf("Dargah panel on http://%s:%d%s/\n", listen, cfg.Panel.Port, cfg.Panel.BasePath)
 	return web.Serve(cfg, *path)
+}
+
+func cmdInstall(args []string) error {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	opts := install.Options{}
+	fs.StringVar(&opts.DestDir, "destdir", "", "install under this prefix instead of system paths (no root needed)")
+	fs.BoolVar(&opts.DryRun, "dry-run", false, "print the plan and change nothing")
+	fs.StringVar(&opts.NginxBin, "nginx-bin", "nginx", "nginx binary")
+	fs.StringVar(&opts.NginxConf, "nginx-conf", "", "nginx.conf path (default <destdir>/etc/nginx/nginx.conf)")
+	fs.StringVar(&opts.NginxPrefix, "nginx-prefix", "", "nginx -p prefix")
+	fs.IntVar(&opts.ListenPort, "listen-port", 443, "public SNI front port")
+	fs.IntVar(&opts.GatewayPort, "gateway-port", config.DefaultGatewayPort, "loopback HTTP gateway port")
+	fs.IntVar(&opts.FakePort, "fake-port", config.DefaultFakeTLSPort, "loopback fake site port")
+	fs.IntVar(&opts.PanelPort, "panel-port", 18080, "loopback panel port")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return install.Install(opts)
+}
+
+func cmdUninstall(args []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	opts := install.Options{}
+	fs.StringVar(&opts.DestDir, "destdir", "", "uninstall from this prefix instead of system paths")
+	fs.BoolVar(&opts.DryRun, "dry-run", false, "print the plan and change nothing")
+	fs.StringVar(&opts.NginxBin, "nginx-bin", "nginx", "nginx binary")
+	fs.StringVar(&opts.NginxConf, "nginx-conf", "", "nginx.conf path (default <destdir>/etc/nginx/nginx.conf)")
+	fs.StringVar(&opts.NginxPrefix, "nginx-prefix", "", "nginx -p prefix")
+	fs.BoolVar(&opts.Purge, "purge", false, "also remove config, certificates, backups and fake site")
+	fs.BoolVar(&opts.Yes, "yes", false, "confirm --purge without prompting")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return install.Uninstall(opts)
 }
