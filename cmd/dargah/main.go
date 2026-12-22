@@ -7,17 +7,21 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/xnexor/dargah/internal/apply"
+	"github.com/xnexor/dargah/internal/auth"
 	"github.com/xnexor/dargah/internal/config"
 	"github.com/xnexor/dargah/internal/nginx"
 	"github.com/xnexor/dargah/internal/web"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -30,8 +34,12 @@ func main() {
 		fmt.Printf("Dargah v%s\n", version)
 	case "init-config":
 		err = cmdInitConfig(os.Args[2:])
+	case "set-password":
+		err = cmdSetPassword(os.Args[2:])
 	case "generate":
 		err = cmdGenerate(os.Args[2:])
+	case "apply":
+		err = cmdApply(os.Args[2:])
 	case "serve":
 		err = cmdServe(os.Args[2:])
 	default:
@@ -50,7 +58,9 @@ func usage() {
 commands:
   version       print the version
   init-config   write a default config (refuses to overwrite)
+  set-password  set the panel password (DARGAH_PANEL_PASSWORD or stdin)
   generate      render nginx stream/http configs from the config file
+  apply         transactionally apply: backup -> nginx -t -> reload -> rollback
   serve         run the web panel`)
 }
 
@@ -63,13 +73,57 @@ func cmdInitConfig(args []string) error {
 	if _, err := os.Stat(*path); err == nil {
 		return fmt.Errorf("%s already exists — refusing to overwrite", *path)
 	}
-	if err := os.MkdirAll(filepath.Dir(*path), 0o755); err != nil && filepath.Dir(*path) != "." {
+	cfg := config.Default()
+	secret, err := auth.NewSessionSecret()
+	if err != nil {
 		return err
 	}
-	if err := config.Default().Save(*path); err != nil {
+	cfg.Panel.SessionSecret = secret
+	if err := cfg.Save(*path); err != nil {
 		return err
 	}
 	fmt.Println("wrote default config to", *path)
+	fmt.Println("next: dargah set-password --config", *path)
+	return nil
+}
+
+func cmdSetPassword(args []string) error {
+	fs := flag.NewFlagSet("set-password", flag.ContinueOnError)
+	path := fs.String("config", "dargah.json", "config file path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	password := os.Getenv("DARGAH_PANEL_PASSWORD")
+	if password == "" {
+		fmt.Fprint(os.Stderr, "panel password: ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			return err
+		}
+		password = strings.TrimRight(line, "\r\n")
+	}
+	if len(password) < 8 {
+		return fmt.Errorf("password must be at least 8 characters")
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	secret, err := auth.NewSessionSecret()
+	if err != nil {
+		return err
+	}
+	cfg.Panel.PasswordHash = hash
+	// Rotating the secret invalidates every existing session.
+	cfg.Panel.SessionSecret = secret
+	if err := cfg.Save(*path); err != nil {
+		return err
+	}
+	fmt.Println("panel password set; existing sessions invalidated")
 	return nil
 }
 
@@ -97,6 +151,38 @@ func cmdGenerate(args []string) error {
 	return nil
 }
 
+func cmdApply(args []string) error {
+	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
+	path := fs.String("config", "dargah.json", "config file path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	streamPath, httpPath, backupDir := cfg.NginxPaths()
+	applier := &apply.Applier{
+		TestCommand:   cfg.Nginx.TestCommand,
+		ReloadCommand: cfg.Nginx.ReloadCommand,
+		BackupDir:     backupDir,
+		DryRun:        cfg.Nginx.DryRun,
+		KeepBackups:   40,
+	}
+	result := applier.Apply([]apply.File{
+		{Path: streamPath, Content: nginx.RenderStream(cfg)},
+		{Path: httpPath, Content: nginx.RenderHTTP(cfg)},
+	})
+	for _, backup := range result.Backups {
+		fmt.Println("backup:", backup)
+	}
+	if !result.OK {
+		return fmt.Errorf("apply failed at %s: %s", result.Stage, result.Message)
+	}
+	fmt.Println(result.Message)
+	return nil
+}
+
 func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	path := fs.String("config", "dargah.json", "config file path")
@@ -107,6 +193,13 @@ func cmdServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Dargah panel on http://%s:%d%s/\n", cfg.Panel.Listen, cfg.Panel.Port, cfg.Panel.BasePath)
-	return web.Serve(cfg)
+	if cfg.Panel.PasswordHash == "" {
+		fmt.Fprintln(os.Stderr, "warning: no panel password set; dashboard is locked until `dargah set-password`")
+	}
+	listen := cfg.Panel.Listen
+	if listen == "" {
+		listen = "127.0.0.1"
+	}
+	fmt.Printf("Dargah panel on http://%s:%d%s/\n", listen, cfg.Panel.Port, cfg.Panel.BasePath)
+	return web.Serve(cfg, *path)
 }
