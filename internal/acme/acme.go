@@ -91,6 +91,12 @@ func NewClient(directoryURL, email string, accountKey *ecdsa.PrivateKey, caFile 
 // LoadOrCreateAccountKey reads an ECDSA P-256 key from path (PEM),
 // creating it with mode 0600 when absent.
 func LoadOrCreateAccountKey(path string) (*ecdsa.PrivateKey, error) {
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
+		// Never silently use an account key others can read.
+		if err := os.Chmod(path, 0o600); err != nil {
+			return nil, fmt.Errorf("account key %s has mode %o and cannot be tightened: %w", path, info.Mode().Perm(), err)
+		}
+	}
 	if data, err := os.ReadFile(path); err == nil {
 		block, _ := pem.Decode(data)
 		if block == nil {

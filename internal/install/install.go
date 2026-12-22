@@ -340,7 +340,7 @@ ProtectSystem=strict
 # nginx -t (run by panel apply) opens the nginx error log and may
 # touch temp dirs; the '-' prefix keeps a missing path from failing
 # the service on distros that lay nginx out differently.
-ReadWritePaths=/etc/dargah /var/lib/dargah /var/www/dargah-fake -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
+ReadWritePaths=/etc/dargah /var/lib/dargah -/var/www -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
 
 [Install]
 WantedBy=multi-user.target
@@ -359,7 +359,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/etc/dargah /var/lib/dargah /var/www/dargah-fake -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
+ReadWritePaths=/etc/dargah /var/lib/dargah -/var/www -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
 `
 
 const certRenewTimer = `[Unit]

@@ -119,8 +119,9 @@ type Status struct {
 	Exists   bool
 	NotAfter time.Time
 	DaysLeft int
-	State    string // "missing", "ok", "expiring", "expired", "invalid"
+	State    string // "missing", "ok", "expiring", "expired", "invalid", "wrong-env"
 	Detail   string
+	Env      string // "staging", "production", "custom", "unknown", "" when missing
 }
 
 // Statuses reports every target's certificate state without network.
@@ -145,9 +146,18 @@ func (m *Manager) Statuses(cfg *config.Config) []Status {
 			st.Exists = true
 			st.NotAfter = leaf.NotAfter
 			st.DaysLeft = int(time.Until(leaf.NotAfter).Hours() / 24)
+			st.Env = certEnvironment(certPath, leaf)
+			selected := environmentName(m.directoryURL(cfg))
 			switch {
 			case m.now().After(leaf.NotAfter):
 				st.State = "expired"
+			case st.Env != "unknown" && st.Env != selected:
+				// A staging certificate must not linger after
+				// production is enabled (or the reverse via the
+				// panel): it needs reissuing however valid its
+				// dates are.
+				st.State = "wrong-env"
+				st.Detail = fmt.Sprintf("certificate is %s but %s is selected", st.Env, selected)
 			case leaf.NotAfter.Sub(m.now()) < RenewBefore:
 				st.State = "expiring"
 			default:
@@ -186,7 +196,44 @@ func readLeaf(certPath string) (*x509.Certificate, error) {
 // NeedsRenewal reports whether a status is due for renewal.
 func NeedsRenewal(st Status) bool {
 	return st.State == "missing" || st.State == "expiring" ||
-		st.State == "expired" || st.State == "invalid"
+		st.State == "expired" || st.State == "invalid" || st.State == "wrong-env"
+}
+
+// environmentName classifies an ACME directory URL.
+func environmentName(directoryURL string) string {
+	switch directoryURL {
+	case acme.StagingDirectory:
+		return "staging"
+	case acme.ProductionDirectory:
+		return "production"
+	default:
+		return "custom"
+	}
+}
+
+// certEnvironment determines which environment issued the certificate
+// at certPath: from the metadata file written at issuance, falling
+// back to the issuer name. "unknown" never forces reissuance.
+func certEnvironment(certPath string, leaf *x509.Certificate) string {
+	metaPath := strings.TrimSuffix(certPath, ".crt") + ".json"
+	if data, err := os.ReadFile(metaPath); err == nil {
+		var meta metadata
+		if err := json.Unmarshal(data, &meta); err == nil && meta.DirectoryURL != "" {
+			return environmentName(meta.DirectoryURL)
+		}
+	}
+	issuer := leaf.Issuer.CommonName
+	for _, org := range leaf.Issuer.Organization {
+		issuer += " " + org
+	}
+	switch {
+	case strings.Contains(strings.ToUpper(issuer), "STAGING"):
+		return "staging"
+	case strings.Contains(issuer, "Let's Encrypt"):
+		return "production"
+	default:
+		return "unknown"
+	}
 }
 
 // directoryURL resolves staging vs production. Staging is the default;
@@ -291,17 +338,7 @@ func (m *Manager) acquireLock(cfg *config.Config) (func(), error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	lockPath := filepath.Join(dir, ".cert.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		if os.IsExist(err) {
-			return nil, fmt.Errorf("another cert operation is running (lock %s); if it is stale, remove the lock file", lockPath)
-		}
-		return nil, err
-	}
-	fmt.Fprintf(f, "pid %d started %s\n", os.Getpid(), m.now().Format(time.RFC3339))
-	f.Close()
-	return func() { os.Remove(lockPath) }, nil
+	return acquireLockFile(dir, m.now())
 }
 
 // Issue obtains certificates for the named domains (or all targets).
@@ -320,6 +357,12 @@ func (m *Manager) run(domains []string, renewOnly bool) error {
 	cfg, err := config.Load(m.ConfigPath)
 	if err != nil {
 		return err
+	}
+	if !config.ValidServiceURL(m.directoryURL(cfg)) {
+		return fmt.Errorf("ACME directory %q must be https (http only for localhost)", m.directoryURL(cfg))
+	}
+	if cfg.Certs.CloudflareAPIBase != "" && !config.ValidServiceURL(cfg.Certs.CloudflareAPIBase) {
+		return fmt.Errorf("cloudflare API base %q must be https (http only for localhost)", cfg.Certs.CloudflareAPIBase)
 	}
 	targets := Targets(cfg)
 	if len(targets) == 0 {

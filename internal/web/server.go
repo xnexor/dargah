@@ -694,8 +694,11 @@ func (s *Server) renderDashboard(w http.ResponseWriter, cfg *config.Config, base
 		}
 		state := map[string]string{
 			"missing": "ندارد", "ok": "معتبر", "expiring": "نزدیک انقضا",
-			"expired": "منقضی", "invalid": "نامعتبر",
+			"expired": "منقضی", "invalid": "نامعتبر", "wrong-env": "محیط اشتباه",
 		}[st.State]
+		if st.Env != "" {
+			state += " (" + st.Env + ")"
+		}
 		expiry := "—"
 		if st.Exists && st.State != "invalid" {
 			expiry = st.NotAfter.Format("2006-01-02")

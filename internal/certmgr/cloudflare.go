@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -175,20 +177,53 @@ type httpSolver struct {
 
 func (s *httpSolver) Type() string { return "http-01" }
 
-func (s *httpSolver) challengePath(token string) string {
-	return s.webroot + "/.well-known/acme-challenge/" + token
+// challengeTokenRe is the only token shape accepted: ACME tokens are
+// base64url, so anything else (notably path separators) is hostile.
+var challengeTokenRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// challengePath validates the token and that the final path stays
+// inside the webroot. On error nothing is written or deleted.
+func (s *httpSolver) challengePath(token string) (string, error) {
+	if !challengeTokenRe.MatchString(token) {
+		return "", fmt.Errorf("refusing unsafe ACME challenge token %q", token)
+	}
+	dir := filepath.Join(s.webroot, ".well-known", "acme-challenge")
+	path := filepath.Join(dir, token)
+	if !strings.HasPrefix(path, dir+string(filepath.Separator)) {
+		return "", fmt.Errorf("challenge path escapes webroot")
+	}
+	return path, nil
 }
 
 func (s *httpSolver) Present(domain, token, keyAuthorization string) error {
-	dir := s.webroot + "/.well-known/acme-challenge"
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	path, err := s.challengePath(token)
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.challengePath(token), []byte(keyAuthorization), 0o644)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return s.webrootError(err)
+	}
+	if err := os.WriteFile(path, []byte(keyAuthorization), 0o644); err != nil {
+		return s.webrootError(err)
+	}
+	return nil
+}
+
+// webrootError adds the systemd hardening hint for webroots outside
+// the writable paths of the panel/renewal units.
+func (s *httpSolver) webrootError(err error) error {
+	if strings.HasPrefix(s.webroot, "/var/www/") || s.webroot == "/var/www" {
+		return err
+	}
+	return fmt.Errorf("%w (webroot %s is outside /var/www: the systemd units only allow writing there and under /etc/dargah — move the webroot under /var/www or add it to ReadWritePaths in dargah-panel.service and dargah-cert-renew.service)", err, s.webroot)
 }
 
 func (s *httpSolver) Cleanup(domain, token, keyAuthorization string) error {
-	err := os.Remove(s.challengePath(token))
+	path, err := s.challengePath(token)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(path)
 	if os.IsNotExist(err) {
 		return nil
 	}

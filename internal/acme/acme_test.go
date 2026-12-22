@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 )
@@ -97,5 +98,25 @@ func TestAccountKeyRoundTrip(t *testing.T) {
 	}
 	if !key1.PublicKey.Equal(&key2.PublicKey) {
 		t.Fatal("account key changed between loads")
+	}
+}
+
+func TestAccountKeyPermissionsTightened(t *testing.T) {
+	path := t.TempDir() + "/account.key"
+	if _, err := LoadOrCreateAccountKey(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateAccountKey(path); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("account key mode = %o, want 600", info.Mode().Perm())
 	}
 }

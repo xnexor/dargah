@@ -14,7 +14,7 @@ func TestRenderStreamScopesRoutesPerPort(t *testing.T) {
 	if got := strings.Count(out, "cdn.example.com 127.0.0.1:10443;"); got != 1 {
 		t.Fatalf("scoped route rendered %d times, want 1\n%s", got, out)
 	}
-	if got := strings.Count(out, `~^.+\.video\.example\.com$`); got != 2 {
+	if got := strings.Count(out, `~^[^.]+\.video\.example\.com$`); got != 2 {
 		t.Fatalf("unscoped route rendered %d times, want 2\n%s", got, out)
 	}
 	for _, want := range []string{"$dargah_backend_443", "$dargah_backend_8443", "proxy_pass $dargah_backend_8443;"} {
@@ -74,5 +74,27 @@ func TestSameDomainServicesShareOneServerBlock(t *testing.T) {
 		if !strings.Contains(httpOut, want) {
 			t.Errorf("http output missing %q\n%s", want, httpOut)
 		}
+	}
+}
+
+func TestWildcardServiceDomainRendering(t *testing.T) {
+	cfg := config.Default()
+	cfg.ListenPorts = []int{443}
+	cfg.HTTPServices = []config.HTTPService{
+		{Name: "wild", Domain: "*.example.com", Path: "/w", BackendURL: "http://127.0.0.1:9002"},
+		{Name: "app", Domain: "app.example.com", Path: "/a", BackendURL: "http://127.0.0.1:9001"},
+	}
+	stream := RenderStream(cfg)
+	// Wildcard becomes a single-label regex; the exact domain stays a
+	// plain key, which nginx map matches before any regex.
+	if !strings.Contains(stream, `~^[^.]+\.example\.com$ 127.0.0.1:10445;`) {
+		t.Errorf("wildcard regex entry missing:\n%s", stream)
+	}
+	if !strings.Contains(stream, "app.example.com 127.0.0.1:10445;") {
+		t.Errorf("exact entry missing:\n%s", stream)
+	}
+	http := RenderHTTP(cfg)
+	if !strings.Contains(http, "server_name *.example.com;") {
+		t.Errorf("wildcard server_name missing:\n%s", http)
 	}
 }

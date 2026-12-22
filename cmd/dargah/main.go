@@ -298,8 +298,9 @@ func cmdCert(args []string) error {
 		}
 		for _, st := range statuses {
 			if st.Exists && st.State != "invalid" {
-				fmt.Printf("%s (%s): %s, expires %s (%d days left)\n",
-					st.Domain, st.Kind, st.State, st.NotAfter.Format("2006-01-02"), st.DaysLeft)
+				fmt.Printf("%s (%s): %s, env %s, expires %s (%d days left)%s\n",
+					st.Domain, st.Kind, st.State, st.Env, st.NotAfter.Format("2006-01-02"), st.DaysLeft,
+					map[bool]string{true: " — " + st.Detail}[st.Detail != ""])
 			} else if st.State == "invalid" {
 				fmt.Printf("%s (%s): invalid certificate at %s: %s\n", st.Domain, st.Kind, st.CertPath, st.Detail)
 			} else {

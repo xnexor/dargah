@@ -292,6 +292,23 @@ func ValidSNI(s string) bool {
 	return strings.Contains(host, ".") && ValidHostname(host)
 }
 
+// ValidServiceURL reports whether u is an https URL, or an http URL
+// pointing at localhost (local test servers such as Pebble).
+func ValidServiceURL(u string) bool {
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	if parsed.Scheme == "https" {
+		return true
+	}
+	if parsed.Scheme != "http" {
+		return false
+	}
+	host := parsed.Hostname()
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 // ValidHost reports whether s is an IP address or hostname usable as a
 // backend/listen host in a generated config.
 func ValidHost(s string) bool {
@@ -386,7 +403,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("gateway_port %d collides with a public listen port", c.GatewayPort)
 		}
 	}
-	if c.FakeSite.Domain != "" && (!ValidHostname(c.FakeSite.Domain) || !strings.Contains(c.FakeSite.Domain, ".")) {
+	if c.FakeSite.Domain != "" && !ValidSNI(c.FakeSite.Domain) {
 		return fmt.Errorf("fake_site.domain %q is invalid", c.FakeSite.Domain)
 	}
 	if c.FakeSite.TLSHost != "" && !ValidHost(c.FakeSite.TLSHost) {
@@ -447,7 +464,7 @@ func (c *Config) Validate() error {
 		if !validName(s.Name) || s.Name == "" {
 			return fmt.Errorf("http service %q: name is required and must be plain text", s.Name)
 		}
-		if !ValidHostname(s.Domain) || !strings.Contains(s.Domain, ".") {
+		if !ValidSNI(s.Domain) {
 			return fmt.Errorf("http service %q: domain %q is invalid", s.Name, s.Domain)
 		}
 		path := s.Path
@@ -491,6 +508,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Certs.Email != "" && (strings.ContainsAny(c.Certs.Email, " \t\r\n") || !strings.Contains(c.Certs.Email, "@")) {
 		return fmt.Errorf("certs.email %q is invalid", c.Certs.Email)
+	}
+	for _, u := range []string{c.Certs.DirectoryURL, c.Certs.CloudflareAPIBase} {
+		if u != "" && !ValidServiceURL(u) {
+			return fmt.Errorf("certs URL %q must be https (http only for localhost)", u)
+		}
 	}
 
 	streamPath, httpPath, backupDir := c.NginxPaths()

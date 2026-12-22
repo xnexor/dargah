@@ -52,7 +52,7 @@ func RenderStream(c *config.Config) string {
 				continue
 			}
 			seenDomains[domain] = true
-			fmt.Fprintf(&b, "        %s %s;\n", s.Domain,
+			fmt.Fprintf(&b, "        %s %s;\n", mapKey(s.Domain),
 				backendAddr("127.0.0.1", c.EffectiveGatewayPort()))
 		}
 		fmt.Fprintf(&b, "        default %s;\n",
@@ -149,7 +149,7 @@ func backendAddr(host string, port int) string {
 // emitted as regex matches, exact names verbatim.
 func mapKey(sni string) string {
 	if strings.HasPrefix(sni, "*.") {
-		return "~^.+\\." + strings.ReplaceAll(strings.TrimPrefix(sni, "*."), ".", "\\.") + "$"
+		return "~^[^.]+\\." + strings.ReplaceAll(strings.TrimPrefix(sni, "*."), ".", "\\.") + "$"
 	}
 	return sni
 }
