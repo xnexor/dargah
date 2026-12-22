@@ -37,7 +37,7 @@ func TestRenderStreamFrontsPortsAndRoutesSNI(t *testing.T) {
 
 func TestRenderStreamWildcardBecomesRegex(t *testing.T) {
 	out := RenderStream(sample())
-	if !strings.Contains(out, `~^.+\.video\.example\.com$`) {
+	if !strings.Contains(out, `~^[^.]+\.video\.example\.com$`) {
 		t.Errorf("wildcard SNI not rendered as regex map key\n---\n%s", out)
 	}
 }

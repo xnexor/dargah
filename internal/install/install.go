@@ -122,6 +122,13 @@ func (o *Options) fakeRoot() string    { return o.path("/var/www/dargah-fake") }
 func (o *Options) unitPath() string {
 	return o.path("/etc/systemd/system/dargah-panel.service")
 }
+func (o *Options) certDir() string { return o.path("/etc/dargah/certs") }
+func (o *Options) renewServicePath() string {
+	return o.path("/etc/systemd/system/dargah-cert-renew.service")
+}
+func (o *Options) renewTimerPath() string {
+	return o.path("/etc/systemd/system/dargah-cert-renew.timer")
+}
 
 func (o *Options) printf(format string, args ...any) {
 	fmt.Fprintf(o.Stdout, format+"\n", args...)
@@ -333,10 +340,38 @@ ProtectSystem=strict
 # nginx -t (run by panel apply) opens the nginx error log and may
 # touch temp dirs; the '-' prefix keeps a missing path from failing
 # the service on distros that lay nginx out differently.
-ReadWritePaths=/etc/dargah /var/lib/dargah /var/www/dargah-fake -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
+ReadWritePaths=/etc/dargah /var/lib/dargah -/var/www -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
 
 [Install]
 WantedBy=multi-user.target
+`
+
+const certRenewService = `[Unit]
+Description=Dargah certificate renewal check
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/bin/dargah cert renew --config /etc/dargah/dargah.json
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/dargah /var/lib/dargah -/var/www -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
+`
+
+const certRenewTimer = `[Unit]
+Description=Daily Dargah certificate renewal check
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=12h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
 `
 
 // Install runs the installer.
@@ -361,6 +396,7 @@ func Install(opts Options) error {
 		fmt.Sprintf("backups -> %s", o.backupDir()),
 		fmt.Sprintf("fake site -> %s (only if empty)", o.fakeRoot()),
 		fmt.Sprintf("systemd unit -> %s (panel on 127.0.0.1:%d)", o.unitPath(), o.PanelPort),
+		fmt.Sprintf("certificates -> %s, daily renewal timer -> %s", o.certDir(), o.renewTimerPath()),
 	}
 	if confChanged {
 		plan = append(plan, fmt.Sprintf("add include markers to %s (backup first, then nginx -t, rollback on failure)", o.NginxConf))
@@ -386,7 +422,7 @@ func Install(opts Options) error {
 	}
 
 	for _, dir := range []string{
-		filepath.Dir(o.binaryPath()), o.configDir(), o.backupDir(),
+		filepath.Dir(o.binaryPath()), o.configDir(), o.certDir(), o.backupDir(),
 		o.fakeRoot(), filepath.Dir(o.unitPath()),
 	} {
 		if err := t.mkdirAll(dir); err != nil {
@@ -414,6 +450,7 @@ func Install(opts Options) error {
 		cfg.Nginx.StreamConfPath = o.streamPath()
 		cfg.Nginx.HTTPConfPath = o.gatewayPath()
 		cfg.Nginx.BackupDir = o.backupDir()
+		cfg.Certs.CertDir = o.certDir()
 		cfg.Nginx.TestCommand = append([]string{o.NginxBin, "-t", "-q"}, o.nginxArgs()...)
 		cfg.Nginx.ReloadCommand = append([]string{o.NginxBin, "-s", "reload"}, o.nginxArgs()...)
 		secret, err := auth.NewSessionSecret()
@@ -470,8 +507,17 @@ func Install(opts Options) error {
 		o.printf("fake site directory %s is not empty; left untouched", o.fakeRoot())
 	}
 
-	// systemd unit.
+	// systemd units: panel + daily certificate renewal timer.
 	if err := t.writeFile(o.unitPath(), []byte(systemdUnit), 0o644); err != nil {
+		return fail(err)
+	}
+	if err := t.writeFile(o.renewServicePath(), []byte(certRenewService), 0o644); err != nil {
+		return fail(err)
+	}
+	if err := t.writeFile(o.renewTimerPath(), []byte(certRenewTimer), 0o644); err != nil {
+		return fail(err)
+	}
+	if err := os.Chmod(o.certDir(), 0o700); err != nil {
 		return fail(err)
 	}
 
@@ -499,6 +545,7 @@ func Install(opts Options) error {
 	// restart (not enable --now): on upgrade the running panel must
 	// pick up the new binary; restart also starts a stopped service.
 	o.systemctl("restart", "dargah-panel")
+	o.systemctl("enable", "--now", "dargah-cert-renew.timer")
 	o.reloadNginx()
 
 	o.printf("installed. Next steps:")
@@ -556,7 +603,7 @@ func Uninstall(opts Options) error {
 
 	plan := []string{
 		fmt.Sprintf("remove include markers from %s (backup first, then nginx -t)", o.NginxConf),
-		fmt.Sprintf("remove systemd unit %s", o.unitPath()),
+		fmt.Sprintf("remove systemd units %s, %s, %s", o.unitPath(), o.renewServicePath(), o.renewTimerPath()),
 		fmt.Sprintf("remove binary %s", o.binaryPath()),
 	}
 	if o.Purge {
@@ -606,8 +653,9 @@ func Uninstall(opts Options) error {
 		o.printf("no include markers in %s; leaving it unchanged", o.NginxConf)
 	}
 
+	o.systemctl("disable", "--now", "dargah-cert-renew.timer")
 	o.systemctl("disable", "--now", "dargah-panel")
-	for _, path := range []string{o.unitPath(), o.binaryPath()} {
+	for _, path := range []string{o.unitPath(), o.renewServicePath(), o.renewTimerPath(), o.binaryPath()} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}

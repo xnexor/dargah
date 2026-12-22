@@ -12,16 +12,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/xnexor/dargah/internal/apply"
 	"github.com/xnexor/dargah/internal/auth"
+	"github.com/xnexor/dargah/internal/certmgr"
 	"github.com/xnexor/dargah/internal/config"
 	"github.com/xnexor/dargah/internal/install"
 	"github.com/xnexor/dargah/internal/nginx"
 	"github.com/xnexor/dargah/internal/web"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -46,6 +48,8 @@ func main() {
 		err = cmdInstall(os.Args[2:])
 	case "uninstall":
 		err = cmdUninstall(os.Args[2:])
+	case "cert":
+		err = cmdCert(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -67,7 +71,8 @@ commands:
   apply         transactionally apply: backup -> nginx -t -> reload -> rollback
   serve         run the web panel
   install       install binary, config, fake site, systemd unit, nginx includes
-  uninstall     remove includes, unit and binary (keeps config; --purge removes all)`)
+  uninstall     remove includes, unit and binary (keeps config; --purge removes all)
+  cert          certificate issue/renew/status (ACME: dns-01 Cloudflare, http-01 webroot)`)
 }
 
 func cmdInitConfig(args []string) error {
@@ -246,4 +251,64 @@ func cmdUninstall(args []string) error {
 		return err
 	}
 	return install.Uninstall(opts)
+}
+
+func cmdCert(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: dargah cert <issue|renew|status> [flags] [domain...]")
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("cert "+action, flag.ContinueOnError)
+	configPath := fs.String("config", "dargah.json", "config file path")
+	opts := certmgr.Options{}
+	fs.StringVar(&opts.Method, "method", "", "challenge method: dns (Cloudflare) or http (webroot)")
+	fs.BoolVar(&opts.Production, "production", false, "use Let's Encrypt production (default is staging)")
+	fs.BoolVar(&opts.Staging, "staging", false, "use Let's Encrypt staging")
+	fs.StringVar(&opts.DirectoryURL, "directory", "", "explicit ACME directory URL (tests)")
+	fs.StringVar(&opts.CAFile, "acme-ca", "", "extra CA PEM to trust for the ACME directory (local test servers)")
+	fs.StringVar(&opts.Email, "email", "", "ACME account email")
+	fs.StringVar(&opts.Webroot, "webroot", "", "HTTP-01 webroot directory")
+	fs.StringVar(&opts.TokenFile, "token-file", "", "Cloudflare token file (0600); or CLOUDFLARE_API_TOKEN env")
+	fs.BoolVar(&opts.Force, "force", false, "issue/renew even when the certificate is not due")
+	fs.BoolVar(&opts.NoApply, "no-apply", false, "write certificates only; skip nginx apply")
+	dnsWait := fs.Int("dns-wait", 120, "seconds to wait for DNS TXT propagation (0 = do not wait)")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if *dnsWait == 0 {
+		opts.PropagationWait = -1
+	} else {
+		opts.PropagationWait = time.Duration(*dnsWait) * time.Second
+	}
+	manager := &certmgr.Manager{ConfigPath: *configPath, Opts: opts}
+	switch action {
+	case "issue":
+		return manager.Issue(fs.Args())
+	case "renew":
+		return manager.Renew(fs.Args())
+	case "status":
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			return err
+		}
+		statuses := manager.Statuses(cfg)
+		if len(statuses) == 0 {
+			fmt.Println("no certificate targets: set fake_site.domain or add an HTTP service")
+			return nil
+		}
+		for _, st := range statuses {
+			if st.Exists && st.State != "invalid" {
+				fmt.Printf("%s (%s): %s, env %s, expires %s (%d days left)%s\n",
+					st.Domain, st.Kind, st.State, st.Env, st.NotAfter.Format("2006-01-02"), st.DaysLeft,
+					map[bool]string{true: " — " + st.Detail}[st.Detail != ""])
+			} else if st.State == "invalid" {
+				fmt.Printf("%s (%s): invalid certificate at %s: %s\n", st.Domain, st.Kind, st.CertPath, st.Detail)
+			} else {
+				fmt.Printf("%s (%s): missing (expected at %s)\n", st.Domain, st.Kind, st.CertPath)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown cert action %q (want issue, renew or status)", action)
+	}
 }

@@ -316,7 +316,7 @@ func TestInstallPreservesNginxConfPermissions(t *testing.T) {
 
 func TestUnitHasNginxPathsAndRestartOnInstall(t *testing.T) {
 	for _, want := range []string{
-		"ReadWritePaths=/etc/dargah /var/lib/dargah /var/www/dargah-fake -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid",
+		"ReadWritePaths=/etc/dargah /var/lib/dargah -/var/www -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid",
 		"ProtectSystem=strict",
 	} {
 		if !strings.Contains(systemdUnit, want) {

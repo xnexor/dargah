@@ -11,6 +11,7 @@
 package web
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"fmt"
 	"html/template"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/xnexor/dargah/internal/apply"
 	"github.com/xnexor/dargah/internal/auth"
+	"github.com/xnexor/dargah/internal/certmgr"
 	"github.com/xnexor/dargah/internal/config"
 	"github.com/xnexor/dargah/internal/nginx"
 )
@@ -184,6 +186,10 @@ func (s *Server) routeAuthed(w http.ResponseWriter, r *http.Request, cfg *config
 		s.handleDeleteService(w, r, base, session)
 	case "/apply":
 		s.handleApply(w, r, base, session)
+	case "/cert/issue":
+		s.handleCert(w, r, base, session, false)
+	case "/cert/renew":
+		s.handleCert(w, r, base, session, true)
 	default:
 		http.NotFound(w, r)
 	}
@@ -195,6 +201,7 @@ var flashMessages = map[string]string{
 	"service-added":   "سرویس اضافه شد؛ برای فعال‌شدن «ذخیره و اعمال» را بزن.",
 	"service-deleted": "سرویس حذف شد؛ برای فعال‌شدن «ذخیره و اعمال» را بزن.",
 	"applied":         "اعمال شد: بکاپ گرفته شد، کانفیگ تست شد و nginx ریلود شد.",
+	"cert-done":       "گواهی صادر/تمدید و اعمال شد.",
 }
 
 // --- authentication -------------------------------------------------------
@@ -544,6 +551,33 @@ type backendRow struct {
 	Routes, Enabled    int
 }
 
+// handleCert issues or renews one domain's certificate from the
+// dashboard. CSRF was already verified by routeAuthed. Renewal from
+// the panel is an explicit operator action, so it forces even when
+// the certificate is not yet due.
+func (s *Server) handleCert(w http.ResponseWriter, r *http.Request, base string, session *auth.Session, renew bool) {
+	domain := r.PostFormValue("domain")
+	var log bytes.Buffer
+	manager := &certmgr.Manager{
+		ConfigPath: s.ConfigPath,
+		Opts:       certmgr.Options{Force: renew, Stdout: &log},
+	}
+	s.mu.Lock()
+	var err error
+	if renew {
+		err = manager.Renew([]string{domain})
+	} else {
+		err = manager.Issue([]string{domain})
+	}
+	s.mu.Unlock()
+	if err != nil {
+		cfg, _ := config.Load(s.ConfigPath)
+		s.renderDashboard(w, cfg, base, session, "", "گواهی "+domain+": "+err.Error(), false, http.StatusBadGateway)
+		return
+	}
+	http.Redirect(w, r, base+"/?msg=cert-done", http.StatusSeeOther)
+}
+
 type dashboardData struct {
 	Base        string
 	CSRF        string
@@ -557,6 +591,16 @@ type dashboardData struct {
 	Routes      []config.SNIRoute
 	Services    []serviceRow
 	Backends    []backendRow
+	Certs       []certRow
+	CertEnv     string
+}
+
+type certRow struct {
+	Domain   string
+	Kind     string
+	State    string
+	DaysLeft int
+	Expiry   string
 }
 
 func (s *Server) renderDashboard(w http.ResponseWriter, cfg *config.Config, base string, session *auth.Session, message, errText string, check bool, status int) {
@@ -641,6 +685,34 @@ func (s *Server) renderDashboard(w http.ResponseWriter, cfg *config.Config, base
 		fakeHost = "127.0.0.1"
 	}
 
+	manager := &certmgr.Manager{ConfigPath: s.ConfigPath}
+	var certRows []certRow
+	for _, st := range manager.Statuses(cfg) {
+		kind := "سرویس HTTP"
+		if st.Kind == "fake_site" {
+			kind = "سایت جعلی"
+		}
+		state := map[string]string{
+			"missing": "ندارد", "ok": "معتبر", "expiring": "نزدیک انقضا",
+			"expired": "منقضی", "invalid": "نامعتبر", "wrong-env": "محیط اشتباه",
+		}[st.State]
+		if st.Env != "" {
+			state += " (" + st.Env + ")"
+		}
+		expiry := "—"
+		if st.Exists && st.State != "invalid" {
+			expiry = st.NotAfter.Format("2006-01-02")
+		}
+		certRows = append(certRows, certRow{
+			Domain: st.Domain, Kind: kind, State: state,
+			DaysLeft: st.DaysLeft, Expiry: expiry,
+		})
+	}
+	certEnv := "staging (تستی)"
+	if cfg.Certs.Production {
+		certEnv = "production"
+	}
+
 	data := dashboardData{
 		Base:        base,
 		CSRF:        session.CSRF,
@@ -654,6 +726,8 @@ func (s *Server) renderDashboard(w http.ResponseWriter, cfg *config.Config, base
 		Routes:      cfg.SNIRoutes,
 		Services:    services,
 		Backends:    backends,
+		Certs:       certRows,
+		CertEnv:     certEnv,
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
@@ -773,6 +847,22 @@ var dashboardTemplate = template.Must(template.New("dashboard").Funcs(template.F
 <input type="hidden" name="sni" value="{{.SNI}}">
 <button class="danger" type="submit">حذف</button></form></td></tr>
 {{else}}<tr><td colspan="6" class="muted">هنوز مسیری ساخته نشده.</td></tr>{{end}}
+</tbody></table></section>
+
+<section class="panel"><h2>گواهی‌ها</h2>
+<p class="muted">محیط صدور: {{.CertEnv}} — گواهی مسیرهای SNI مال بک‌اند خودشان است و اینجا مدیریت نمی‌شود.</p>
+<table><thead><tr><th>دامنه</th><th>نوع</th><th>وضعیت</th><th>انقضا</th><th>روز مانده</th><th></th></tr></thead><tbody>
+{{range .Certs}}<tr>
+<td><code>{{.Domain}}</code></td><td>{{.Kind}}</td><td>{{.State}}</td><td><code>{{.Expiry}}</code></td><td>{{.DaysLeft}}</td>
+<td><form class="inline" method="post" action="{{$.Base}}/cert/issue">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="domain" value="{{.Domain}}">
+<button type="submit">صدور</button></form>
+<form class="inline" method="post" action="{{$.Base}}/cert/renew">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<input type="hidden" name="domain" value="{{.Domain}}">
+<button class="ghost" type="submit">تمدید</button></form></td></tr>
+{{else}}<tr><td colspan="6" class="muted">دامنه‌ای برای گواهی تعریف نشده؛ دامنهٔ سایت جعلی یا سرویس HTTP اضافه کن.</td></tr>{{end}}
 </tbody></table></section>
 
 <section class="panel"><h2>مسیر SNI جدید</h2>
