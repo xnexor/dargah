@@ -152,6 +152,9 @@ func includePresent(content, path string) bool {
 // or a stream block already exists, because nginx allows only one
 // stream block and ours would collide with it.
 func AddIncludes(content, streamPath, gatewayPath string) (string, bool, error) {
+	if err := validateMarkers(content); err != nil {
+		return "", false, err
+	}
 	st, err := scanStructure(content)
 	if err != nil {
 		return "", false, err
@@ -193,9 +196,46 @@ func AddIncludes(content, streamPath, gatewayPath string) (string, bool, error) 
 	return out, true, nil
 }
 
+// validateMarkers checks that every BEGIN marker has its matching END
+// marker, in order, with no nesting or stray END. A hand-edited or
+// corrupted marker must stop the installer cold: guessing where a
+// block ends could delete half of nginx.conf.
+func validateMarkers(content string) error {
+	open := ""
+	for _, line := range strings.Split(content, "\n") {
+		switch strings.TrimSpace(line) {
+		case streamBegin, gatewayBegin:
+			if open != "" {
+				return fmt.Errorf("nginx.conf has nested DARGAH markers (%q inside %q); refusing to edit it — fix the markers manually", strings.TrimSpace(line), open)
+			}
+			open = strings.TrimSpace(line)
+		case streamEnd, gatewayEnd:
+			want := streamBegin
+			if strings.TrimSpace(line) == gatewayEnd {
+				want = gatewayBegin
+			}
+			if open == "" {
+				return fmt.Errorf("nginx.conf has %q without a matching BEGIN marker; refusing to edit it — fix the markers manually", strings.TrimSpace(line))
+			}
+			if open != want {
+				return fmt.Errorf("nginx.conf DARGAH markers are mismatched (%q closed by %q); refusing to edit it — fix the markers manually", open, strings.TrimSpace(line))
+			}
+			open = ""
+		}
+	}
+	if open != "" {
+		return fmt.Errorf("nginx.conf has %q without its END marker; refusing to edit it — fix the markers manually", open)
+	}
+	return nil
+}
+
 // RemoveIncludes deletes both marker blocks. Operator-written includes
-// outside the markers are left alone.
-func RemoveIncludes(content string) (string, bool) {
+// outside the markers are left alone. Broken markers are an error and
+// nothing is removed.
+func RemoveIncludes(content string) (string, bool, error) {
+	if err := validateMarkers(content); err != nil {
+		return content, false, err
+	}
 	lines := strings.SplitAfter(content, "\n")
 	var kept []string
 	removed := false
@@ -217,10 +257,10 @@ func RemoveIncludes(content string) (string, bool) {
 		kept = append(kept, line)
 	}
 	if !removed {
-		return content, false
+		return content, false, nil
 	}
 	out := strings.Join(kept, "")
 	// Collapse the blank line pair the stream block left at EOF.
 	out = strings.TrimRight(out, "\n") + "\n"
-	return out, true
+	return out, true, nil
 }

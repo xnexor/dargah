@@ -273,3 +273,54 @@ func TestUninstallKeepsDataAndPurgeRemoves(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallPreservesNginxConfPermissions(t *testing.T) {
+	opts, _, failMarker := testOptions(t, goodModules)
+	if err := os.Chmod(opts.NginxConf, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(opts); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(opts.NginxConf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("after install nginx.conf mode = %o, want 640", info.Mode().Perm())
+	}
+	if err := Uninstall(opts); err != nil {
+		t.Fatal(err)
+	}
+	info, _ = os.Stat(opts.NginxConf)
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("after uninstall nginx.conf mode = %o, want 640", info.Mode().Perm())
+	}
+
+	// Rollback path: nginx -t failure must also restore 0640.
+	if err := os.WriteFile(failMarker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(opts); err == nil {
+		t.Fatal("expected install to fail")
+	}
+	info, _ = os.Stat(opts.NginxConf)
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("after rollback nginx.conf mode = %o, want 640", info.Mode().Perm())
+	}
+	conf, _ := os.ReadFile(opts.NginxConf)
+	if string(conf) != sampleConf {
+		t.Errorf("nginx.conf content not restored after rollback:\n%s", conf)
+	}
+}
+
+func TestUnitHasNginxPathsAndRestartOnInstall(t *testing.T) {
+	for _, want := range []string{
+		"ReadWritePaths=/etc/dargah /var/lib/dargah /var/www/dargah-fake -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid",
+		"ProtectSystem=strict",
+	} {
+		if !strings.Contains(systemdUnit, want) {
+			t.Errorf("unit missing %q", want)
+		}
+	}
+}

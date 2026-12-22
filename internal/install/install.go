@@ -226,13 +226,18 @@ func checkModules(versionOut, conf string) error {
 // tx tracks filesystem changes so a failed install/uninstall can roll
 // back to exactly the previous state. Only files this run created are
 // removed; modified files get their original bytes back.
+type fileState struct {
+	data []byte
+	perm os.FileMode
+}
+
 type tx struct {
 	created  []string
-	modified map[string][]byte
+	modified map[string]fileState
 	dirs     []string
 }
 
-func newTx() *tx { return &tx{modified: map[string][]byte{}} }
+func newTx() *tx { return &tx{modified: map[string]fileState{}} }
 
 func (t *tx) mkdirAll(dir string) error {
 	var missing []string
@@ -253,13 +258,20 @@ func (t *tx) mkdirAll(dir string) error {
 }
 
 // writeFile writes data, recording creation or original content.
+// Replacing an existing file keeps its original permissions: an
+// operator's 0640 nginx.conf must not silently become 0644.
 func (t *tx) writeFile(path string, data []byte, perm os.FileMode) error {
 	if err := t.mkdirAll(filepath.Dir(path)); err != nil {
 		return err
 	}
-	if original, err := os.ReadFile(path); err == nil {
+	if info, err := os.Stat(path); err == nil {
+		original, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		perm = info.Mode().Perm()
 		if _, recorded := t.modified[path]; !recorded {
-			t.modified[path] = original
+			t.modified[path] = fileState{data: original, perm: perm}
 		}
 	} else if os.IsNotExist(err) {
 		t.created = append(t.created, path)
@@ -287,7 +299,9 @@ func (t *tx) writeFileIfAbsent(path string, data []byte, perm os.FileMode) (bool
 
 func (t *tx) rollback() {
 	for path, original := range t.modified {
-		os.WriteFile(path, original, 0o644)
+		if err := os.WriteFile(path, original.data, original.perm); err == nil {
+			os.Chmod(path, original.perm)
+		}
 	}
 	for _, path := range t.created {
 		os.Remove(path)
@@ -316,7 +330,10 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/etc/dargah /var/lib/dargah /var/www/dargah-fake
+# nginx -t (run by panel apply) opens the nginx error log and may
+# touch temp dirs; the '-' prefix keeps a missing path from failing
+# the service on distros that lay nginx out differently.
+ReadWritePaths=/etc/dargah /var/lib/dargah /var/www/dargah-fake -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid
 
 [Install]
 WantedBy=multi-user.target
@@ -462,7 +479,7 @@ func Install(opts Options) error {
 	if confChanged {
 		backupName := fmt.Sprintf("nginx.conf.%s.bak", time.Now().Format("20060102-150405"))
 		backupPath := filepath.Join(o.backupDir(), backupName)
-		if err := os.WriteFile(backupPath, []byte(conf), 0o644); err != nil {
+		if err := writeBackup(backupPath, o.NginxConf, conf); err != nil {
 			return fail(fmt.Errorf("backup nginx.conf: %w", err))
 		}
 		o.printf("backed up %s -> %s", o.NginxConf, backupPath)
@@ -478,7 +495,10 @@ func Install(opts Options) error {
 	o.printf("nginx -t passed")
 
 	o.systemctl("daemon-reload")
-	o.systemctl("enable", "--now", "dargah-panel")
+	o.systemctl("enable", "dargah-panel")
+	// restart (not enable --now): on upgrade the running panel must
+	// pick up the new binary; restart also starts a stopped service.
+	o.systemctl("restart", "dargah-panel")
 	o.reloadNginx()
 
 	o.printf("installed. Next steps:")
@@ -529,7 +549,10 @@ func Uninstall(opts Options) error {
 	if err != nil {
 		return err
 	}
-	newConf, confChanged := RemoveIncludes(conf)
+	newConf, confChanged, err := RemoveIncludes(conf)
+	if err != nil {
+		return err
+	}
 
 	plan := []string{
 		fmt.Sprintf("remove include markers from %s (backup first, then nginx -t)", o.NginxConf),
@@ -566,7 +589,7 @@ func Uninstall(opts Options) error {
 		if err := t.mkdirAll(o.backupDir()); err != nil {
 			return err
 		}
-		if err := os.WriteFile(backupPath, []byte(conf), 0o644); err != nil {
+		if err := writeBackup(backupPath, o.NginxConf, conf); err != nil {
 			return fmt.Errorf("backup nginx.conf: %w", err)
 		}
 		o.printf("backed up %s -> %s", o.NginxConf, backupPath)
@@ -605,4 +628,17 @@ func Uninstall(opts Options) error {
 	}
 	o.printf("uninstalled")
 	return nil
+}
+
+// writeBackup copies nginx.conf content to backupPath with the
+// original file's permissions.
+func writeBackup(backupPath, nginxConf, conf string) error {
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(nginxConf); err == nil {
+		perm = info.Mode().Perm()
+	}
+	if err := os.WriteFile(backupPath, []byte(conf), perm); err != nil {
+		return err
+	}
+	return os.Chmod(backupPath, perm)
 }

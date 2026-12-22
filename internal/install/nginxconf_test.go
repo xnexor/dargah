@@ -58,7 +58,10 @@ func TestAddIncludesAndRemoveRestores(t *testing.T) {
 	}
 
 	// Removal restores the original byte for byte.
-	restored, removed := RemoveIncludes(out)
+	restored, removed, err := RemoveIncludes(out)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !removed {
 		t.Fatal("expected removal")
 	}
@@ -101,5 +104,27 @@ func TestScanIgnoresBracesInQuotesAndComments(t *testing.T) {
 	}
 	if !strings.Contains(out, "include /g.conf;") {
 		t.Fatalf("gateway include missing\n%s", out)
+	}
+}
+
+func TestRemoveIncludesRefusesBrokenMarkers(t *testing.T) {
+	cases := map[string]string{
+		"missing END": "http {\n    " + gatewayBegin + "\n    include /g.conf;\n}\n" +
+			"server { listen 80; }\n",
+		"END without BEGIN": "http {}\n" + streamEnd + "\n",
+		"mismatched pair":   streamBegin + "\ninclude /s.conf;\n" + gatewayEnd + "\n",
+		"nested BEGIN":      streamBegin + "\n" + gatewayBegin + "\n" + gatewayEnd + "\n" + streamEnd + "\n",
+	}
+	for name, conf := range cases {
+		out, removed, err := RemoveIncludes(conf)
+		if err == nil {
+			t.Errorf("%s: expected error, got none", name)
+		}
+		if removed || out != conf {
+			t.Errorf("%s: config was modified despite broken markers", name)
+		}
+		if _, _, err := AddIncludes(conf, "/s.conf", "/g.conf"); err == nil {
+			t.Errorf("%s: AddIncludes accepted broken markers", name)
+		}
 	}
 }
