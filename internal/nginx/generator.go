@@ -41,11 +41,17 @@ func RenderStream(c *config.Config) string {
 				backendAddr(hostOr(r.BackendHost, "127.0.0.1"), r.BackendPort))
 		}
 		// HTTP services are reached through the gateway: their domain
-		// SNI is spliced there unless an explicit route already claims it.
+		// SNI is spliced there unless an explicit route already claims
+		// it. Several services may share one domain (different paths),
+		// but SNI only carries the domain, so each domain gets exactly
+		// one map entry.
+		seenDomains := map[string]bool{}
 		for _, s := range sortedServices(c.HTTPServices) {
-			if explicit[strings.ToLower(s.Domain)] {
+			domain := strings.ToLower(s.Domain)
+			if explicit[domain] || seenDomains[domain] {
 				continue
 			}
+			seenDomains[domain] = true
 			fmt.Fprintf(&b, "        %s %s;\n", s.Domain,
 				backendAddr("127.0.0.1", c.EffectiveGatewayPort()))
 		}
@@ -78,21 +84,44 @@ func RenderHTTP(c *config.Config) string {
 	fmt.Fprintf(&b, "    root %s;\n    index index.html;\n    location / { try_files $uri $uri/ =404; }\n", hostOr(c.FakeSite.Root, "/var/www/dargah-fake"))
 	b.WriteString("}\n")
 
+	// One server block per domain: services sharing a domain become
+	// several location blocks in it. Emitting one server block per
+	// service would repeat the server_name, and nginx would only ever
+	// use the first block, silently breaking the other paths.
+	byDomain := map[string][]config.HTTPService{}
+	var domains []string
 	for _, s := range c.HTTPServices {
+		if _, ok := byDomain[s.Domain]; !ok {
+			domains = append(domains, s.Domain)
+		}
+		byDomain[s.Domain] = append(byDomain[s.Domain], s)
+	}
+	sort.Strings(domains)
+	for _, domain := range domains {
+		services := byDomain[domain]
+		sort.SliceStable(services, func(i, j int) bool {
+			return servicePath(services[i]) < servicePath(services[j])
+		})
+		first := services[0]
 		b.WriteString("\nserver {\n")
 		fmt.Fprintf(&b, "    listen %s ssl;\n", backendAddr("127.0.0.1", c.EffectiveGatewayPort()))
-		fmt.Fprintf(&b, "    server_name %s;\n", s.Domain)
-		if s.Cert != "" && s.Key != "" {
-			fmt.Fprintf(&b, "    ssl_certificate %s;\n    ssl_certificate_key %s;\n", s.Cert, s.Key)
+		fmt.Fprintf(&b, "    server_name %s;\n", domain)
+		if first.Cert != "" && first.Key != "" {
+			fmt.Fprintf(&b, "    ssl_certificate %s;\n    ssl_certificate_key %s;\n", first.Cert, first.Key)
 		}
-		path := s.Path
-		if path == "" {
-			path = "/"
+		for _, s := range services {
+			fmt.Fprintf(&b, "    location %s {\n        proxy_pass %s;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection \"upgrade\";\n    }\n", servicePath(s), s.BackendURL)
 		}
-		fmt.Fprintf(&b, "    location %s {\n        proxy_pass %s;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection \"upgrade\";\n    }\n", path, s.BackendURL)
 		b.WriteString("}\n")
 	}
 	return b.String()
+}
+
+func servicePath(s config.HTTPService) string {
+	if s.Path == "" {
+		return "/"
+	}
+	return s.Path
 }
 
 func routeAppliesTo(r config.SNIRoute, port int) bool {

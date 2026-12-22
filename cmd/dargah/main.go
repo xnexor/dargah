@@ -7,7 +7,6 @@
 package main
 
 import (
-	"bufio"
 	"flag"
 	"fmt"
 	"os"
@@ -100,7 +99,8 @@ func cmdSetPassword(args []string) error {
 	password := os.Getenv("DARGAH_PANEL_PASSWORD")
 	if password == "" {
 		fmt.Fprint(os.Stderr, "panel password: ")
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		line, err := readPasswordLine()
+		fmt.Fprintln(os.Stderr)
 		if err != nil && line == "" {
 			return err
 		}
@@ -160,6 +160,9 @@ func cmdApply(args []string) error {
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return err
+	}
+	if blockers := cfg.ApplyBlockers(); len(blockers) > 0 {
+		return fmt.Errorf("apply stopped before backup/write; missing certificates: %s", strings.Join(blockers, "; "))
 	}
 	streamPath, httpPath, backupDir := cfg.NginxPaths()
 	applier := &apply.Applier{

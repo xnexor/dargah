@@ -81,6 +81,13 @@ http {
 }
 ```
 
+Apply refuses to start — before any backup or file write — while a
+certificate is missing: the fake site and every HTTP service domain
+need a cert/key pair whose files exist, otherwise real nginx would
+reject the generated `listen ... ssl` blocks. The panel itself still
+starts without certificates; only apply is blocked, with a message
+naming the section.
+
 Apply targets, backup directory and the exact test/reload commands are
 configurable under the `nginx` key in `dargah.json`. A `dry_run` flag
 skips the test/reload commands for local development only — never use

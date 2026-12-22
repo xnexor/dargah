@@ -240,14 +240,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, cfg *config
 	now := s.now()
 
 	s.mu.Lock()
-	recent := s.failures[client][:0]
-	for _, t := range s.failures[client] {
-		if now.Sub(t) < 5*time.Minute {
-			recent = append(recent, t)
-		}
+	if s.failures == nil {
+		s.failures = map[string][]time.Time{}
 	}
-	s.failures[client] = recent
-	locked := len(recent) >= 5
+	s.pruneFailuresLocked(now)
+	locked := len(s.failures[client]) >= 5
 	s.mu.Unlock()
 	if locked {
 		s.renderLogin(w, cfg, "تلاش‌های ناموفق زیاد شده؛ پنج دقیقه صبر کن و دوباره تلاش کن.", http.StatusTooManyRequests)
@@ -282,12 +279,55 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request, cfg *config
 	http.Redirect(w, r, base+"/", http.StatusSeeOther)
 }
 
+// clientIP identifies the caller for the login lockout. Behind nginx
+// every request arrives from loopback, so keying the lockout on
+// RemoteAddr alone would let one attacker's failures lock the operator
+// out too. Forwarded headers are therefore honoured — but only when
+// the direct connection really is loopback (our own nginx); from any
+// other peer they are attacker-controlled and ignored, so a spoofed
+// header cannot dodge the lockout. For X-Forwarded-For the last entry
+// is used: nginx appends the address it actually saw, while earlier
+// entries may have been supplied by the client.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return host
+	}
+	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+		parts := strings.Split(forwarded, ",")
+		last := strings.TrimSpace(parts[len(parts)-1])
+		if parsed := net.ParseIP(last); parsed != nil {
+			return parsed.String()
+		}
+	}
+	if real := strings.TrimSpace(r.Header.Get("X-Real-IP")); real != "" {
+		if parsed := net.ParseIP(real); parsed != nil {
+			return parsed.String()
+		}
 	}
 	return host
+}
+
+// pruneFailuresLocked drops expired lockout entries for every client,
+// so the map cannot grow without bound. Caller must hold s.mu.
+func (s *Server) pruneFailuresLocked(now time.Time) {
+	for client, times := range s.failures {
+		recent := times[:0]
+		for _, t := range times {
+			if now.Sub(t) < 5*time.Minute {
+				recent = append(recent, t)
+			}
+		}
+		if len(recent) == 0 {
+			delete(s.failures, client)
+		} else {
+			s.failures[client] = recent
+		}
+	}
 }
 
 // --- mutations ------------------------------------------------------------
@@ -420,6 +460,13 @@ func (s *Server) handleApply(w http.ResponseWriter, r *http.Request, base string
 	if err != nil {
 		s.mu.Unlock()
 		http.Error(w, "config error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if blockers := cfg.ApplyBlockers(); len(blockers) > 0 {
+		s.mu.Unlock()
+		s.renderDashboard(w, cfg, base, session, "",
+			"اعمال متوقف شد و هیچ فایلی تغییر نکرد؛ گواهی این بخش‌ها کامل نیست: "+strings.Join(blockers, "؛ "),
+			false, http.StatusUnprocessableEntity)
 		return
 	}
 	result := s.applierFor(cfg).Apply(renderedFiles(cfg))

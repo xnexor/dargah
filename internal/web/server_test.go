@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xnexor/dargah/internal/apply"
 	"github.com/xnexor/dargah/internal/auth"
@@ -25,6 +26,8 @@ type panelFixture struct {
 	calls      []string
 	outcomes   []error
 	cookie     *http.Cookie
+	remoteAddr string
+	headers    map[string]string
 }
 
 func newFixture(t *testing.T) *panelFixture {
@@ -46,6 +49,15 @@ func newFixture(t *testing.T) *panelFixture {
 	}
 	cfg.Panel.PasswordHash = hash
 	cfg.Panel.SessionSecret = secret
+	certPath := filepath.Join(dir, "fake.pem")
+	keyPath := filepath.Join(dir, "fake.key")
+	for _, path := range []string{certPath, keyPath} {
+		if err := os.WriteFile(path, []byte("dummy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.FakeSite.Cert = certPath
+	cfg.FakeSite.Key = keyPath
 	cfg.Nginx.StreamConfPath = f.streamPath
 	cfg.Nginx.HTTPConfPath = f.httpPath
 	cfg.Nginx.BackupDir = filepath.Join(dir, "out", "backups")
@@ -86,7 +98,13 @@ func (f *panelFixture) request(method, path string, form url.Values) *httptest.R
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	req.RemoteAddr = "127.0.0.1:12345"
+	req.RemoteAddr = f.remoteAddr
+	if req.RemoteAddr == "" {
+		req.RemoteAddr = "127.0.0.1:12345"
+	}
+	for name, value := range f.headers {
+		req.Header.Set(name, value)
+	}
 	if f.cookie != nil {
 		req.AddCookie(f.cookie)
 	}
@@ -317,5 +335,97 @@ func TestPanelLockedWithoutPassword(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+}
+
+func TestLoginLockoutBehindNginxUsesForwardedIP(t *testing.T) {
+	f := newFixture(t)
+	// Panel behind nginx: every direct connection is loopback, the real
+	// client arrives in X-Forwarded-For.
+	f.remoteAddr = "127.0.0.1:12345"
+	f.headers = map[string]string{"X-Forwarded-For": "203.0.113.10"}
+	for i := 0; i < 5; i++ {
+		f.request(http.MethodPost, "/dargah/login", url.Values{"password": {"wrong"}})
+	}
+	rec := f.request(http.MethodPost, "/dargah/login", url.Values{"password": {"panel-password"}})
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("attacker IP not locked out: status = %d", rec.Code)
+	}
+	// A different client behind the same nginx must not be locked out.
+	f.headers = map[string]string{"X-Forwarded-For": "198.51.100.7"}
+	rec = f.request(http.MethodPost, "/dargah/login", url.Values{"password": {"panel-password"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("unrelated client locked out behind nginx: status = %d", rec.Code)
+	}
+}
+
+func TestLoginLockoutIgnoresSpoofedForwardedIP(t *testing.T) {
+	f := newFixture(t)
+	// Direct (non-loopback) connection: forwarded headers are
+	// attacker-controlled and must not reset the lockout identity.
+	f.remoteAddr = "203.0.113.99:12345"
+	for i := 0; i < 5; i++ {
+		f.headers = map[string]string{"X-Forwarded-For": "198.51.100." + string(rune('1'+i))}
+		f.request(http.MethodPost, "/dargah/login", url.Values{"password": {"wrong"}})
+	}
+	f.headers = map[string]string{"X-Forwarded-For": "198.51.100.200"}
+	rec := f.request(http.MethodPost, "/dargah/login", url.Values{"password": {"panel-password"}})
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("spoofed X-Forwarded-For dodged the lockout: status = %d", rec.Code)
+	}
+}
+
+func TestLoginFailuresArePruned(t *testing.T) {
+	f := newFixture(t)
+	now := f.server.now()
+	f.server.failures = map[string][]time.Time{
+		"192.0.2.1": {now.Add(-time.Hour)},
+		"192.0.2.2": {now.Add(-time.Minute)},
+	}
+	f.request(http.MethodPost, "/dargah/login", url.Values{"password": {"wrong"}})
+	if _, ok := f.server.failures["192.0.2.1"]; ok {
+		t.Fatal("expired lockout entry was not pruned")
+	}
+	if _, ok := f.server.failures["192.0.2.2"]; !ok {
+		t.Fatal("recent lockout entry was pruned too early")
+	}
+}
+
+func TestApplyBlockedWithoutCertificate(t *testing.T) {
+	f := newFixture(t)
+	// Remove the fake-site certificate again: panel must still work,
+	// but apply stops before backup/write with a clear message.
+	cfg, err := config.Load(f.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.FakeSite.Cert, cfg.FakeSite.Key = "", ""
+	if err := cfg.Save(f.configPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(f.streamPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.streamPath, []byte("old stream\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.login(t)
+	rec := f.request(http.MethodPost, "/dargah/apply", url.Values{"csrf": {f.csrf(t)}})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "fake_site") {
+		t.Fatalf("message does not name the missing certificate section: %s", rec.Body.String())
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("nginx commands ran despite missing certificate: %v", f.calls)
+	}
+	stream, _ := os.ReadFile(f.streamPath)
+	if string(stream) != "old stream\n" {
+		t.Fatalf("config file changed despite blocked apply: %q", stream)
+	}
+	backups, _ := filepath.Glob(filepath.Join(filepath.Dir(f.streamPath), "backups", "*.bak"))
+	if len(backups) != 0 {
+		t.Fatalf("backups were taken despite blocked apply: %v", backups)
 	}
 }

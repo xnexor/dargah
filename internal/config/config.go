@@ -213,6 +213,48 @@ func (c *Config) NginxPaths() (streamPath, httpPath, backupDir string) {
 	return streamPath, httpPath, backupDir
 }
 
+// ApplyBlockers lists reasons a transactional apply must not start.
+// The panel and CLI check this before any backup or file write: a
+// generated `listen ... ssl` block without a certificate is rejected
+// by real nginx, so applying it would only churn backups and roll
+// back. The default config intentionally has no certificate yet — the
+// panel still starts, but apply stops with a clear message naming the
+// section whose certificate is missing.
+func (c *Config) ApplyBlockers() []string {
+	var blockers []string
+	check := func(label, cert, key string) {
+		if cert == "" && key == "" {
+			blockers = append(blockers, label+": certificate and key are not configured")
+			return
+		}
+		if cert == "" || key == "" {
+			blockers = append(blockers, label+": cert and key must be set together")
+			return
+		}
+		for _, item := range []struct{ kind, path string }{
+			{"certificate", cert},
+			{"key", key},
+		} {
+			info, err := os.Stat(item.path)
+			if err != nil {
+				blockers = append(blockers, fmt.Sprintf("%s: %s file %s is not accessible", label, item.kind, item.path))
+			} else if info.IsDir() {
+				blockers = append(blockers, fmt.Sprintf("%s: %s path %s is a directory", label, item.kind, item.path))
+			}
+		}
+	}
+	check("fake_site", c.FakeSite.Cert, c.FakeSite.Key)
+	seenDomains := map[string]bool{}
+	for _, s := range c.HTTPServices {
+		if seenDomains[s.Domain] {
+			continue // one server block per domain, one certificate
+		}
+		seenDomains[s.Domain] = true
+		check(fmt.Sprintf("http service %q (%s)", s.Name, s.Domain), s.Cert, s.Key)
+	}
+	return blockers
+}
+
 // --- validation -----------------------------------------------------------
 
 var (
@@ -337,6 +379,9 @@ func (c *Config) Validate() error {
 	if c.FakeSite.Root != "" && !validPath(c.FakeSite.Root, true) {
 		return fmt.Errorf("fake_site.root %q is invalid", c.FakeSite.Root)
 	}
+	if (c.FakeSite.Cert == "") != (c.FakeSite.Key == "") {
+		return fmt.Errorf("fake_site: cert and key must be set together")
+	}
 	for _, p := range []string{c.FakeSite.Cert, c.FakeSite.Key} {
 		if p != "" && !validPath(p, true) {
 			return fmt.Errorf("fake_site cert/key path %q is invalid", p)
@@ -362,6 +407,9 @@ func (c *Config) Validate() error {
 			if !validPort(p) {
 				return fmt.Errorf("sni route %q: port %d out of range", r.SNI, p)
 			}
+			if !listenSeen[p] {
+				return fmt.Errorf("sni route %q: port %d is not in listen_ports, the route would never be active", r.SNI, p)
+			}
 			if portSeen[p] {
 				return fmt.Errorf("sni route %q: duplicate port %d", r.SNI, p)
 			}
@@ -375,6 +423,7 @@ func (c *Config) Validate() error {
 	}
 
 	serviceSeen := map[string]bool{}
+	domainCerts := map[string][2]string{}
 	for _, s := range c.HTTPServices {
 		if !validName(s.Name) || s.Name == "" {
 			return fmt.Errorf("http service %q: name is required and must be plain text", s.Name)
@@ -392,11 +441,18 @@ func (c *Config) Validate() error {
 		if err := validateBackendURL(s.BackendURL); err != nil {
 			return fmt.Errorf("http service %q: %w", s.Name, err)
 		}
+		if (s.Cert == "") != (s.Key == "") {
+			return fmt.Errorf("http service %q: cert and key must be set together", s.Name)
+		}
 		for _, p := range []string{s.Cert, s.Key} {
 			if p != "" && !validPath(p, true) {
 				return fmt.Errorf("http service %q: cert/key path %q is invalid", s.Name, p)
 			}
 		}
+		if previous, ok := domainCerts[s.Domain]; ok && previous != [2]string{s.Cert, s.Key} {
+			return fmt.Errorf("http services on %q must share one cert/key pair", s.Domain)
+		}
+		domainCerts[s.Domain] = [2]string{s.Cert, s.Key}
 		key := s.Domain + " " + path
 		if serviceSeen[key] {
 			return fmt.Errorf("duplicate http service %q %q", s.Domain, path)

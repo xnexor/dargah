@@ -52,3 +52,27 @@ func TestRenderStreamSkipsDisabledAndBracketsIPv6(t *testing.T) {
 		t.Fatalf("IPv6 backend not bracketed\n%s", out)
 	}
 }
+
+func TestSameDomainServicesShareOneServerBlock(t *testing.T) {
+	c := config.Default()
+	c.HTTPServices = []config.HTTPService{
+		{Name: "a", Domain: "app.example.com", Path: "/a", BackendURL: "http://127.0.0.1:2001", Cert: "/etc/ssl/app.pem", Key: "/etc/ssl/app.key"},
+		{Name: "b", Domain: "app.example.com", Path: "/b", BackendURL: "http://127.0.0.1:2002", Cert: "/etc/ssl/app.pem", Key: "/etc/ssl/app.key"},
+	}
+	stream := RenderStream(c)
+	if got := strings.Count(stream, "app.example.com 127.0.0.1:10445;"); got != 1 {
+		t.Fatalf("same-domain services produced %d SNI map entries, want 1\n%s", got, stream)
+	}
+	httpOut := RenderHTTP(c)
+	if got := strings.Count(httpOut, "server_name app.example.com;"); got != 1 {
+		t.Fatalf("same-domain services produced %d server blocks, want 1\n%s", got, httpOut)
+	}
+	for _, want := range []string{
+		"location /a {", "proxy_pass http://127.0.0.1:2001;",
+		"location /b {", "proxy_pass http://127.0.0.1:2002;",
+	} {
+		if !strings.Contains(httpOut, want) {
+			t.Errorf("http output missing %q\n%s", want, httpOut)
+		}
+	}
+}
