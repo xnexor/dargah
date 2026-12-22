@@ -61,7 +61,8 @@ type HTTPService struct {
 // FakeSite is what unrecognised traffic is spliced to: a harmless local
 // TLS site, so probes see a website instead of the proxy core.
 type FakeSite struct {
-	TLSHost string `json:"tls_host"` // default SNI backend, usually 127.0.0.1
+	Domain  string `json:"domain,omitempty"` // public name the fake cert is issued for
+	TLSHost string `json:"tls_host"`         // default SNI backend, usually 127.0.0.1
 	TLSPort int    `json:"tls_port"`
 	Root    string `json:"root"` // static site root served on TLSPort
 	Cert    string `json:"cert,omitempty"`
@@ -82,6 +83,20 @@ type Nginx struct {
 	DryRun bool `json:"dry_run,omitempty"`
 }
 
+// Certs holds ACME certificate-management settings. Secrets never live
+// here: the Cloudflare token is read from the environment or from
+// CloudflareTokenFile (mode 0600), never from this config.
+type Certs struct {
+	Email               string `json:"email,omitempty"`                 // ACME account contact
+	Production          bool   `json:"production,omitempty"`            // false = Let's Encrypt staging
+	Method              string `json:"method,omitempty"`                // "dns" (Cloudflare) or "http" (webroot)
+	Webroot             string `json:"webroot,omitempty"`               // HTTP-01 challenge root
+	CertDir             string `json:"cert_dir,omitempty"`              // default /etc/dargah/certs
+	CloudflareTokenFile string `json:"cloudflare_token_file,omitempty"` // default <config dir>/cloudflare.token
+	CloudflareAPIBase   string `json:"cloudflare_api_base,omitempty"`   // override for tests/proxies
+	DirectoryURL        string `json:"directory_url,omitempty"`         // override ACME directory (tests)
+}
+
 type Config struct {
 	Panel       Panel `json:"panel"`
 	ListenPorts []int `json:"listen_ports"` // public ports nginx fronts
@@ -93,6 +108,7 @@ type Config struct {
 	HTTPServices []HTTPService `json:"http_services"`
 	FakeSite     FakeSite      `json:"fake_site"`
 	Nginx        Nginx         `json:"nginx,omitempty"`
+	Certs        Certs         `json:"certs,omitempty"`
 }
 
 const (
@@ -370,6 +386,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("gateway_port %d collides with a public listen port", c.GatewayPort)
 		}
 	}
+	if c.FakeSite.Domain != "" && (!ValidHostname(c.FakeSite.Domain) || !strings.Contains(c.FakeSite.Domain, ".")) {
+		return fmt.Errorf("fake_site.domain %q is invalid", c.FakeSite.Domain)
+	}
 	if c.FakeSite.TLSHost != "" && !ValidHost(c.FakeSite.TLSHost) {
 		return fmt.Errorf("fake_site.tls_host %q is not a valid host", c.FakeSite.TLSHost)
 	}
@@ -458,6 +477,20 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate http service %q %q", s.Domain, path)
 		}
 		serviceSeen[key] = true
+	}
+
+	switch c.Certs.Method {
+	case "", "dns", "http":
+	default:
+		return fmt.Errorf("certs.method %q must be \"dns\" or \"http\"", c.Certs.Method)
+	}
+	for _, p := range []string{c.Certs.Webroot, c.Certs.CertDir, c.Certs.CloudflareTokenFile} {
+		if p != "" && !validPath(p, true) {
+			return fmt.Errorf("certs path %q is invalid", p)
+		}
+	}
+	if c.Certs.Email != "" && (strings.ContainsAny(c.Certs.Email, " \t\r\n") || !strings.Contains(c.Certs.Email, "@")) {
+		return fmt.Errorf("certs.email %q is invalid", c.Certs.Email)
 	}
 
 	streamPath, httpPath, backupDir := c.NginxPaths()

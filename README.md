@@ -9,12 +9,10 @@ Dargah is an original codebase written in Go, using only the standard
 library. It compiles to a single static binary and is designed for
 small VPS hosts.
 
-> Status: **v0.3.0 — panel and installer complete, not yet deployed.**
-> The web panel (password login, services and SNI routes, add/delete,
-> transactional apply), the installer/uninstaller and the bundled
-> fake-site template are implemented and tested locally, including
-> against a real nginx in an isolated prefix. Certificate management
-> is still on the roadmap and lands before any real deployment.
+> Status: **v0.4.0 — panel, installer and certificate management
+> complete, not yet deployed.** Everything is implemented and tested
+> locally, including against a real nginx and a local ACME test server
+> (Pebble) in isolated prefixes.
 
 ## Why a front?
 
@@ -147,6 +145,45 @@ sudo dargah uninstall           # keep data
 sudo dargah uninstall --purge   # remove everything (asks first)
 ```
 
+## Certificates
+
+Dargah manages certificates for the fake-site domain
+(`fake_site.domain`) and every HTTP service domain, with a built-in
+ACME v2 client (standard library only). SNI route backends such as
+REALITY keep their own certificates; Dargah never touches those.
+
+Two challenge methods:
+
+- **dns-01 via Cloudflare** (also works for wildcards): the API token
+  comes from `CLOUDFLARE_API_TOKEN` or a `0600` token file
+  (`/etc/dargah/cloudflare.token` by default) — never from the main
+  config, never logged. The `_acme-challenge` TXT record is always
+  deleted afterwards, success or failure.
+- **http-01 via webroot**: challenge files are written under
+  `certs.webroot` for whatever already owns port 80.
+
+```sh
+dargah cert status --config /etc/dargah/dargah.json
+dargah cert issue  --config /etc/dargah/dargah.json              # staging by default
+dargah cert issue  --config /etc/dargah/dargah.json --production # explicit production
+dargah cert renew  --config /etc/dargah/dargah.json              # only when <30 days left
+```
+
+Staging is the default; production requires the explicit
+`--production` flag (or `certs.production: true`). Certificates live
+in `/etc/dargah/certs` (private keys `0600`). A new certificate is
+validated (chain signatures, hostname, expiry, key pairing) before
+it replaces the old one; replacement is atomic with a timestamped
+backup, then the usual transactional nginx apply runs — if
+`nginx -t` rejects it, the previous certificate, key and config are
+restored. A lock file prevents concurrent renewals, and healthy
+certificates are skipped to respect rate limits (`--force` overrides).
+
+The installer also lays down a daily systemd timer
+(`dargah-cert-renew.timer`, randomized delay up to 12h) that renews
+certificates nearing expiry, and the panel dashboard shows each
+domain's certificate state and days left, with issue/renew buttons.
+
 ## Roadmap
 
 - [x] Config core (atomic writes, validation)
@@ -155,7 +192,7 @@ sudo dargah uninstall --purge   # remove everything (asks first)
 - [x] Panel authentication (PBKDF2 password hash, signed sessions)
 - [x] Transactional apply: backup → `nginx -t` → reload → rollback
 - [x] Fake-site templates
-- [ ] Certificate management (Let's Encrypt, HTTP-01 + Cloudflare DNS-01)
+- [x] Certificate management (Let's Encrypt, HTTP-01 + Cloudflare DNS-01)
 - [x] Installer with the same backup/rollback discipline
 - [ ] Stats from nginx logs; autoban + honeypot
 - [ ] Telegram status bot (operator's own token, allow-listed chats only)
