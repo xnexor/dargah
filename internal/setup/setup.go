@@ -85,6 +85,10 @@ type Options struct {
 	// EUID and OSReleasePath are injectable for tests.
 	EUID          func() int
 	OSReleasePath string
+	// PortChecker is passed to the installer preflight.
+	// Injectable for tests so they do not depend on which ports
+	// are free on the test machine; nil = real bind check.
+	PortChecker func(addr string, port int) error
 
 	prompter *prompter // shared so buffered input is never lost
 }
@@ -486,6 +490,7 @@ func Run(opts Options) error {
 			FakePort: a.fakePort, PanelPort: a.panelPort,
 			Stdout: o.Stdout, Stdin: o.Stdin, Runner: o.Runner,
 			Executable: o.Executable, EUID: o.EUID,
+			PortChecker: o.PortChecker,
 		})
 	}); err != nil {
 		return err

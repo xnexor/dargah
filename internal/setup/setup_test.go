@@ -18,6 +18,10 @@ type harness struct {
 	env     map[string]string
 	secrets []string
 	certErr error
+	// checkedPorts records installer preflight port checks. The
+	// injected checker always reports free, so setup tests never
+	// depend on real ports (CI runners may already serve 443).
+	checkedPorts []int
 }
 
 func newHarness(t *testing.T) *harness {
@@ -101,6 +105,10 @@ func (h *harness) options(t *testing.T) Options {
 			return cfg.Save(configPath)
 		},
 		HealthCheck: func() error { return nil },
+		PortChecker: func(addr string, port int) error {
+			h.checkedPorts = append(h.checkedPorts, port)
+			return nil
+		},
 	}
 }
 
@@ -315,6 +323,53 @@ func TestSetupMidFailureAndResume(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "Dargah is ready") {
 		t.Errorf("resume did not finish:\n%s", h.out)
+	}
+}
+
+// TestSetupPortCheckerInjected proves setup preflight goes through
+// the injected checker: a checker reporting 443 busy stops setup
+// before installing, while the harness checker (always free) lets
+// the default ports through even on machines where 443 is taken.
+func TestSetupPortCheckerInjected(t *testing.T) {
+	h := newHarness(t)
+	h.env["DARGAH_PANEL_PASSWORD"] = "long-enough-password"
+	h.env["CLOUDFLARE_API_TOKEN"] = "token"
+	opts := h.options(t)
+	opts.NonInteractive, opts.Yes = true, true
+	opts.FakeDomain = "www.example.com"
+	var seen []int
+	opts.PortChecker = func(addr string, port int) error {
+		seen = append(seen, port)
+		if port == 443 {
+			return fmt.Errorf("bind: address already in use")
+		}
+		return nil
+	}
+	err := Run(opts)
+	if err == nil || !strings.Contains(err.Error(), "443 is already in use") {
+		t.Fatalf("err = %v, want listen port 443 already in use", err)
+	}
+	if len(seen) == 0 || seen[0] != 443 {
+		t.Errorf("checker saw ports %v, want 443 first", seen)
+	}
+
+	h2 := newHarness(t)
+	h2.env["DARGAH_PANEL_PASSWORD"] = "long-enough-password"
+	h2.env["CLOUDFLARE_API_TOKEN"] = "token"
+	opts2 := h2.options(t)
+	opts2.NonInteractive, opts2.Yes = true, true
+	opts2.FakeDomain = "www.example.com"
+	if err := Run(opts2); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range h2.checkedPorts {
+		if p == 443 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("harness checker saw %v, want 443 among them", h2.checkedPorts)
 	}
 }
 

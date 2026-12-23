@@ -130,7 +130,7 @@ curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh \
 
 </div>
 
-نسخه را با `DARGAH_VERSION=v0.5.0` پین کنید. فاز اول فقط اوبونتو و
+نسخه را با `DARGAH_VERSION=v0.5.1` پین کنید. فاز اول فقط اوبونتو و
 دبیان است.
 
 وقتی setup تمام شد لینک پنل را چاپ می‌کند، مثلاً

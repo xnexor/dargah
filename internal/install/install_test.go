@@ -223,6 +223,39 @@ func TestInstallPreflightPortInUse(t *testing.T) {
 	}
 }
 
+// TestInstallPreflightPortCheckerInjected proves the injected
+// checker replaces the real bind check: it can report a port busy
+// without anything listening, and report every port free without
+// binding (so tests do not depend on the machine's free ports).
+func TestInstallPreflightPortCheckerInjected(t *testing.T) {
+	opts, _, _ := testOptions(t, goodModules)
+	var seen []int
+	opts.PortChecker = func(addr string, port int) error {
+		seen = append(seen, port)
+		return fmt.Errorf("bind: address already in use")
+	}
+	err := Install(opts)
+	if err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("expected injected port-in-use error, got %v", err)
+	}
+	if len(seen) != 1 || seen[0] != opts.ListenPort {
+		t.Errorf("checker saw %v, want [%d]", seen, opts.ListenPort)
+	}
+
+	opts2, _, _ := testOptions(t, goodModules)
+	seen = nil
+	opts2.PortChecker = func(addr string, port int) error {
+		seen = append(seen, port)
+		return nil
+	}
+	if err := Install(opts2); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 4 {
+		t.Errorf("checker saw %v, want all 4 ports", seen)
+	}
+}
+
 func TestUninstallKeepsDataAndPurgeRemoves(t *testing.T) {
 	opts, dest, _ := testOptions(t, goodModules)
 	if err := Install(opts); err != nil {

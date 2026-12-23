@@ -49,6 +49,11 @@ type Options struct {
 	Runner func(name string, args ...string) (string, error)
 	// EUID is injectable for tests; default os.Geteuid.
 	EUID func() int
+	// PortChecker reports whether addr:port can be bound.
+	// Injectable for tests so they do not depend on which ports
+	// happen to be free on the test machine (CI runners may
+	// already serve 443); default binds and closes for real.
+	PortChecker func(addr string, port int) error
 }
 
 func (o *Options) defaults() error {
@@ -193,18 +198,29 @@ func (o *Options) preflight(checkPorts, checkMods bool) (string, bool, error) {
 			{"panel", o.PanelPort, "127.0.0.1"},
 		}
 		for _, p := range ports {
-			ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", p.addr, p.port))
-			if err != nil {
+			if err := o.checkPort(p.addr, p.port); err != nil {
 				if existing {
 					o.printf("note: %s port %d is in use (existing install); continuing", p.name, p.port)
 					continue
 				}
 				return "", false, fmt.Errorf("%s port %d is already in use; free it or choose another port before installing", p.name, p.port)
 			}
-			ln.Close()
 		}
 	}
 	return conf, existing, nil
+}
+
+// checkPort binds addr:port briefly to prove it is free, unless a
+// PortChecker was injected (tests).
+func (o *Options) checkPort(addr string, port int) error {
+	if o.PortChecker != nil {
+		return o.PortChecker(addr, port)
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", addr, port))
+	if err != nil {
+		return err
+	}
+	return ln.Close()
 }
 
 // checkModules verifies stream + ssl_preread + http ssl, accepting
