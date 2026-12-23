@@ -186,7 +186,7 @@ func TestFullFlowAddApplyDelete(t *testing.T) {
 
 	rec = f.request(http.MethodGet, "/dargah/?check=1", nil)
 	body := rec.Body.String()
-	for _, want := range []string{"example.com", "127.0.0.1:10443", "در دسترس", "تغییر اعمال‌نشده دارد"} {
+	for _, want := range []string{"example.com", "127.0.0.1:10443", "Reachable", "Unapplied changes", `lang="en" dir="ltr"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard missing %q", want)
 		}
