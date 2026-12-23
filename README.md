@@ -1,5 +1,7 @@
 # Dargah (درگاه)
 
+[English](README.md) · [فارسی](README.fa.md)
+
 An nginx front panel: put nginx in front of your proxy cores, route TLS
 by SNI without decrypting it (REALITY fronting), terminate and proxy
 HTTP services, and let everything unrecognised fall through to a decoy
@@ -42,8 +44,9 @@ loopback ports that are invisible from the internet:
 
 ## The panel
 
-A Persian RTL dashboard in the spirit of the panels operators already
-know:
+A bilingual dashboard (English by default, Persian one click away —
+the choice is kept in a cookie, with full RTL/LTR support) in the
+spirit of the panels operators already know:
 
 - password login (PBKDF2-HMAC-SHA256 hash, HMAC-signed sessions, CSRF
   tokens, lockout after repeated failures);
@@ -55,6 +58,31 @@ know:
   backup → write → `nginx -t` → reload → automatic rollback on failure;
 - a pending-changes indicator when the config differs from the
   on-disk nginx files.
+
+## Prerequisites
+
+- A small VPS running **Ubuntu or Debian** (phase 1), amd64 or arm64,
+  with root access.
+- Two domain names you control (for example `www.example.com` for the
+  fake site and `panel.example.com` for the panel). They must differ.
+- Ports 443 (front) free on the server; the gateway (10445), fake-site
+  (10444) and panel (18080) ports are loopback-only.
+- For DNS-01 certificates: a Cloudflare API token limited to
+  *Zone → DNS → Edit* on your zone only. For HTTP-01: port 80 must be
+  able to serve the challenge (setup starts a temporary server when
+  port 80 is free).
+
+### DNS
+
+Point both domains straight at the server **before** installing, with
+the proxy **off** (Cloudflare: "DNS only", grey cloud):
+
+| Type | Name    | Value         | Proxy    |
+|------|---------|---------------|----------|
+| A    | `www`   | your server IP | DNS only |
+| A    | `panel` | your server IP | DNS only |
+
+Wait until both names resolve to the server, then run the installer.
 
 ## One-line install
 
@@ -98,6 +126,68 @@ curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh \
 
 Pin a release with `DARGAH_VERSION=v0.5.0`. Phase 1 supports Ubuntu
 and Debian only.
+
+When setup finishes it prints the panel link, for example
+`https://panel.example.com/dargah`. Open it and sign in with the
+password you chose during setup. The panel opens in English; use the
+**فارسی / English** buttons at the top to switch — the choice is
+remembered in a cookie.
+
+### Changing the panel password
+
+```sh
+sudo dargah set-password --config /etc/dargah/dargah.json
+```
+
+The new password is read hidden from the terminal (or from
+`DARGAH_PANEL_PASSWORD`), stored only as a hash, and existing
+sessions are invalidated.
+
+### Using the panel
+
+- **Services / SNI destinations**: everything at a glance, with an
+  on-demand reachability check.
+- **SNI routes**: add a route (name, SNI such as
+  `certification.example.com`, backend host/port — typically
+  `127.0.0.1` and your core's port) or delete one. Nothing goes live
+  until you press **Save & apply**.
+- **HTTP services**: domain + path → backend URL, terminated and
+  proxied through the loopback gateway.
+- **Certificates**: state, expiry and days left per domain, with
+  issue/renew buttons. A daily timer renews near expiry.
+- **Save & apply** always backs up, runs `nginx -t`, reloads, and
+  rolls back automatically on failure. The dashboard shows a
+  pending-changes indicator when the config differs from live nginx.
+
+### Updating
+
+Re-run the one-line install command. It upgrades/repairs in place and
+preserves the config, panel password, certificates, routes and
+services; healthy certificates are not reissued.
+
+### Uninstalling
+
+```sh
+sudo dargah uninstall           # keep config, certs, backups, fake site
+sudo dargah uninstall --purge   # remove everything (asks first)
+```
+
+### Troubleshooting
+
+- **Setup stops at a named step** — fix the cause and re-run the same
+  command; it continues from there and preserves what already works.
+- **Certificate fails (DNS-01)** — check the token has only
+  *Zone → DNS → Edit* on the right zone and the domain really points
+  at this server with the proxy off.
+- **Certificate fails (HTTP-01)** — port 80 must reach this server;
+  if another service owns it, it must serve the webroot.
+- **Apply is blocked** — a certificate is missing for the fake site
+  or an HTTP service; issue it from the panel or with
+  `dargah cert issue --production`.
+- **Panel does not open** — check `systemctl status dargah-panel
+  nginx`, and that the panel domain resolves to the server (DNS only).
+- **Forgot the panel password** — run `dargah set-password` on the
+  server (see above); there is no recovery by email.
 
 ## Quick start (development)
 
@@ -238,6 +328,7 @@ domain's certificate state and days left, with issue/renew buttons.
 - [x] Certificate management (Let's Encrypt, HTTP-01 + Cloudflare DNS-01)
 - [x] Installer with the same backup/rollback discipline
 - [x] One-line install: install.sh bootstrap + interactive `dargah setup`
+- [x] Bilingual panel (English/Persian) and documentation
 - [ ] Stats from nginx logs; autoban + honeypot
 - [ ] Telegram status bot (operator's own token, allow-listed chats only)
 - [ ] Encrypted backups (local + optional offsite)
