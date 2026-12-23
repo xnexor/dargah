@@ -20,10 +20,11 @@ import (
 	"github.com/xnexor/dargah/internal/config"
 	"github.com/xnexor/dargah/internal/install"
 	"github.com/xnexor/dargah/internal/nginx"
+	"github.com/xnexor/dargah/internal/setup"
 	"github.com/xnexor/dargah/internal/web"
 )
 
-const version = "0.4.0"
+const version = "0.5.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -50,6 +51,8 @@ func main() {
 		err = cmdUninstall(os.Args[2:])
 	case "cert":
 		err = cmdCert(os.Args[2:])
+	case "setup":
+		err = cmdSetup(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -72,7 +75,9 @@ commands:
   serve         run the web panel
   install       install binary, config, fake site, systemd unit, nginx includes
   uninstall     remove includes, unit and binary (keeps config; --purge removes all)
-  cert          certificate issue/renew/status (ACME: dns-01 Cloudflare, http-01 webroot)`)
+  cert          certificate issue/renew/status (ACME: dns-01 Cloudflare, http-01 webroot)
+  setup         one-command install/upgrade: prompts, nginx via apt, certificates, apply
+                (secrets via hidden prompt or DARGAH_PANEL_PASSWORD / CLOUDFLARE_API_TOKEN)`)
 }
 
 func cmdInitConfig(args []string) error {
@@ -311,4 +316,41 @@ func cmdCert(args []string) error {
 	default:
 		return fmt.Errorf("unknown cert action %q (want issue, renew or status)", action)
 	}
+}
+
+// cmdSetup is the interactive one-line-installer flow. Secrets are
+// never flags: the password and Cloudflare token come from hidden
+// prompts or the environment, so they cannot land in shell history,
+// process lists or logs.
+func cmdSetup(args []string) error {
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
+	opts := setup.Options{}
+	fs.BoolVar(&opts.NonInteractive, "non-interactive", false, "no prompts; answers from flags and environment")
+	fs.BoolVar(&opts.Yes, "yes", false, "confirm the setup summary without prompting")
+	fs.StringVar(&opts.FakeDomain, "fake-domain", "", "fake-site domain, e.g. www.example.com")
+	fs.StringVar(&opts.PanelDomain, "panel-domain", "", "panel domain (default panel.<fake domain>)")
+	fs.IntVar(&opts.ListenPort, "listen-port", 0, "public SNI front port (default 443)")
+	fs.IntVar(&opts.GatewayPort, "gateway-port", 0, "loopback gateway port (default 10445)")
+	fs.IntVar(&opts.FakePort, "fake-port", 0, "loopback fake-site port (default 10444)")
+	fs.IntVar(&opts.PanelPort, "panel-port", 0, "loopback panel port (default 18080)")
+	fs.StringVar(&opts.CertMethod, "cert-method", "", "certificate method: dns (Cloudflare) or http (webroot)")
+	fs.StringVar(&opts.Email, "email", "", "ACME account email (optional)")
+	fs.StringVar(&opts.Webroot, "webroot", "", "HTTP-01 webroot (default /var/www/html)")
+	fs.StringVar(&opts.DestDir, "destdir", "", "isolated prefix for testing (no root, no apt, no systemctl)")
+	fs.StringVar(&opts.NginxBin, "nginx-bin", "nginx", "nginx binary")
+	fs.StringVar(&opts.NginxConf, "nginx-conf", "", "nginx.conf path")
+	fs.StringVar(&opts.NginxPrefix, "nginx-prefix", "", "nginx -p prefix")
+	fs.BoolVar(&opts.Staging, "staging", false, "use Let's Encrypt staging (testing only)")
+	fs.StringVar(&opts.DirectoryURL, "directory", "", "explicit ACME directory URL (tests)")
+	fs.StringVar(&opts.CAFile, "acme-ca", "", "extra CA PEM to trust for the ACME directory (tests)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	opts.ReadSecret = func(prompt string) (string, error) {
+		fmt.Fprint(os.Stderr, prompt)
+		line, err := readPasswordLine()
+		fmt.Fprintln(os.Stderr)
+		return line, err
+	}
+	return setup.Run(opts)
 }

@@ -9,8 +9,8 @@ Dargah is an original codebase written in Go, using only the standard
 library. It compiles to a single static binary and is designed for
 small VPS hosts.
 
-> Status: **v0.4.0 — panel, installer and certificate management
-> complete, not yet deployed.** Everything is implemented and tested
+> Status: **v0.5.0 — panel, installer, certificate management and the
+> one-line setup flow complete.** Everything is implemented and tested
 > locally, including against a real nginx and a local ACME test server
 > (Pebble) in isolated prefixes.
 
@@ -55,6 +55,49 @@ know:
   backup → write → `nginx -t` → reload → automatic rollback on failure;
 - a pending-changes indicator when the config differs from the
   on-disk nginx files.
+
+## One-line install
+
+On Ubuntu or Debian, as root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo sh
+```
+
+`install.sh` is only a bootstrap: it downloads the release binary for
+your architecture, verifies its SHA-256 against the release
+`checksums.txt`, installs it to `/usr/local/bin/dargah` and starts
+the interactive `dargah setup` flow, which asks for:
+
+- the fake-site domain and the panel domain (default
+  `panel.<fake domain>`; the two must differ);
+- ports (defaults: 443 front, 10445 gateway, 10444 fake site,
+  18080 panel — the last three loopback only);
+- the panel password, hidden, twice, at least 8 characters;
+- the certificate method: DNS-01 via Cloudflare (token read hidden,
+  stored in a `0600` file) or HTTP-01 via a webroot served on port 80.
+
+After a summary you confirm, setup installs nginx and the stream
+module with apt, installs Dargah, writes the config, issues
+**production** certificates for both domains, applies the nginx
+config transactionally, health-checks both domains through the front
+port and prints the panel link (never the password).
+
+Re-running the same command upgrades/repairs in place: config, panel
+password, certificates, SNI routes and HTTP services are preserved,
+healthy certificates are not reissued, and a mid-flow failure names
+the exact step so a re-run continues from there.
+
+Non-interactive use (secrets only via environment, never argv):
+
+```sh
+export DARGAH_PANEL_PASSWORD='...' CLOUDFLARE_API_TOKEN='...'
+curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh \
+  | sudo -E sh -s -- --non-interactive --yes --fake-domain www.example.com
+```
+
+Pin a release with `DARGAH_VERSION=v0.5.0`. Phase 1 supports Ubuntu
+and Debian only.
 
 ## Quick start (development)
 
@@ -194,6 +237,7 @@ domain's certificate state and days left, with issue/renew buttons.
 - [x] Fake-site templates
 - [x] Certificate management (Let's Encrypt, HTTP-01 + Cloudflare DNS-01)
 - [x] Installer with the same backup/rollback discipline
+- [x] One-line install: install.sh bootstrap + interactive `dargah setup`
 - [ ] Stats from nginx logs; autoban + honeypot
 - [ ] Telegram status bot (operator's own token, allow-listed chats only)
 - [ ] Encrypted backups (local + optional offsite)
