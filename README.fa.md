@@ -4,6 +4,13 @@
 
 [English](README.md) · [فارسی](README.fa.md)
 
+<div dir="ltr">
+
+[![Release](https://img.shields.io/github/v/release/xnexor/dargah)](https://github.com/xnexor/dargah/releases)
+[![Downloads](https://img.shields.io/github/downloads/xnexor/dargah/total)](https://github.com/xnexor/dargah/releases)
+
+</div>
+
 پنل فرانت nginx: nginx جلوی هسته‌های پروکسی شما می‌ایستد، ترافیک TLS را
 بر اساس SNI و بدون رمزگشایی مسیریابی می‌کند (فرانت ریلیتی)، سرویس‌های
 HTTP را خاتمه و پروکسی می‌کند و هر چیز ناشناخته‌ای به یک سایت جعلی
@@ -18,25 +25,66 @@ HTTP را خاتمه و پروکسی می‌کند و هر چیز ناشناخت
 > است.** همه‌چیز به‌صورت محلی تست شده، از جمله با nginx واقعی و سرور
 > آزمایشی ACME (Pebble) در محیط ایزوله.
 
-## نصب سریع
+## اسکرین‌شات‌ها
 
-روی یک سرور تازهٔ اوبونتو یا دبیان، یک دستور بزنید و به چند سؤال جواب
-بدهید (دامنه‌ها، پورت‌ها، رمز پنل و روش گواهی):
+<details>
+<summary>برای دیدن کلیک کنید</summary>
+
+![داشبورد پنل درگاه با دادهٔ نمونه](docs/assets/dashboard-fa.png)
+
+![ورود به پنل درگاه](docs/assets/login-fa.png)
+
+</details>
+
+## شروع سریع
+
+قبل از اجرای نصاب:
+
+- اوبونتو یا دبیان (amd64 یا arm64) با دسترسی root یا sudo؛
+- دو دامنه — یکی برای سایت جعلی و یکی برای پنل — با DNS مستقیم به
+  سرور (DNS-only و پروکسی خاموش)؛
+- پورت ۴۴۳ آزاد باشد.
+
+آخرین نسخه را با یک دستور نصب کنید:
+
+<div dir="ltr">
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo sh
 ```
 
-قبل از اجرا:
+</div>
 
-- اوبونتو یا دبیان (amd64 یا arm64) با دسترسی root یا sudo؛
-- دو دامنه — یکی برای سایت جعلی و یکی برای پنل — با رکورد DNS مستقیم
-  به سرور (DNS-only و پروکسی خاموش)؛
-- پورت ۴۴۳ آزاد باشد و چیز دیگری روی آن گوش ندهد.
+یا نسخهٔ مشخصی را نصب کنید:
 
-نصاب nginx و درگاه و گواهی‌ها و پنل را آماده می‌کند و در پایان لینک ورود
-پنل را چاپ می‌کند. جزئیات کامل، پیش‌نیازها و عیب‌یابی پایین‌تر همین صفحه
-است.
+<div dir="ltr">
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo env DARGAH_VERSION=v0.5.1 sh
+```
+
+</div>
+
+‏setup دامنه‌ها، پورت‌ها، رمز پنل و روش گواهی را می‌پرسد و در پایان
+لینک ورود پنل را چاپ می‌کند؛ مثلاً
+`https://panel.example.com/dargah`. آن لینک را باز کنید و با رمزی که
+هنگام نصب انتخاب کردید وارد شوید.
+
+دستورهای مفید بعد از نصب:
+
+<div dir="ltr">
+
+```sh
+sudo dargah cert status --config /etc/dargah/dargah.json
+sudo dargah set-password --config /etc/dargah/dargah.json
+sudo systemctl status dargah-panel nginx
+sudo dargah uninstall
+```
+
+</div>
+
+جزئیات کامل نصب، DNS، گواهی، به‌روزرسانی، حذف و عیب‌یابی پایین‌تر
+همین صفحه است.
 
 ## چرا فرانت؟
 
@@ -102,17 +150,7 @@ curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sud
 
 صبر کنید هر دو نام به سرور برسند، بعد نصاب را اجرا کنید.
 
-## نصب یک‌خطی
-
-روی اوبونتو یا دبیان، با root:
-
-<div dir="ltr">
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo sh
-```
-
-</div>
+## جزئیات نصب
 
 ‏`install.sh` فقط bootstrap است: باینری release معماری شما را دانلود
 می‌کند، SHA-256 آن را با `checksums.txt` راستی‌آزمایی می‌کند، در
@@ -150,8 +188,9 @@ curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh \
 
 </div>
 
-نسخه را با `DARGAH_VERSION=v0.5.1` پین کنید. فاز اول فقط اوبونتو و
-دبیان است.
+برای نصب نسخهٔ مشخص، `DARGAH_VERSION` را همان‌طور که در
+[شروع سریع](#شروع-سریع) آمده از راه `sudo env` بدهید. فاز اول فقط
+اوبونتو و دبیان است.
 
 وقتی setup تمام شد لینک پنل را چاپ می‌کند، مثلاً
 `https://panel.example.com/dargah`. آن را باز کنید و با رمزی که هنگام
@@ -221,7 +260,7 @@ sudo dargah uninstall --purge   # همه‌چیز حذف می‌شود (اول �
 - **رمز پنل را فراموش کرده‌اید** — روی سرور `dargah set-password`
   بزنید (بالا)؛ بازیابی با ایمیل وجود ندارد.
 
-## شروع سریع (توسعه)
+## توسعه
 
 <div dir="ltr">
 

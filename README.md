@@ -2,6 +2,9 @@
 
 [English](README.md) · [فارسی](README.fa.md)
 
+[![Release](https://img.shields.io/github/v/release/xnexor/dargah)](https://github.com/xnexor/dargah/releases)
+[![Downloads](https://img.shields.io/github/downloads/xnexor/dargah/total)](https://github.com/xnexor/dargah/releases)
+
 An nginx front panel: put nginx in front of your proxy cores, route TLS
 by SNI without decrypting it (REALITY fronting), terminate and proxy
 HTTP services, and let everything unrecognised fall through to a decoy
@@ -16,25 +19,54 @@ small VPS hosts.
 > locally, including against a real nginx and a local ACME test server
 > (Pebble) in isolated prefixes.
 
-## Quick install
+## Screenshots
 
-On a fresh Ubuntu or Debian server, run one command and answer a few
-questions (domains, ports, panel password, certificate method):
+<details>
+<summary>Click to expand</summary>
+
+![Dargah panel dashboard with example data](docs/assets/dashboard-en.png)
+
+![Dargah panel sign-in](docs/assets/login-en.png)
+
+</details>
+
+## Quick start
+
+Before you run the installer:
+
+- Ubuntu or Debian (amd64 or arm64), with root/sudo access;
+- two domains — one for the decoy site, one for the panel — pointing
+  straight at the server (DNS-only, proxy off);
+- port 443 free.
+
+Install the latest release with one command:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo sh
 ```
 
-Before you run it:
+Or pin a specific release:
 
-- Ubuntu or Debian (amd64 or arm64), with root/sudo access;
-- two domains — one for the decoy site, one for the panel — with DNS
-  records pointing straight at the server (DNS-only, proxy off);
-- port 443 free (nothing else listening on it).
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo env DARGAH_VERSION=v0.5.1 sh
+```
 
-The installer sets up nginx, Dargah, certificates and the panel, then
-prints your panel login link. Full details, prerequisites and
-troubleshooting are further down this page.
+Setup asks for the domains, ports, panel password and certificate
+method, then prints the panel login link when it finishes, for example
+`https://panel.example.com/dargah`. Open that link and sign in with the
+password you chose during setup.
+
+Useful commands after installation:
+
+```sh
+sudo dargah cert status --config /etc/dargah/dargah.json
+sudo dargah set-password --config /etc/dargah/dargah.json
+sudo systemctl status dargah-panel nginx
+sudo dargah uninstall
+```
+
+Full installation details, DNS, certificates, updating, uninstalling
+and troubleshooting are further down this page.
 
 ## Why a front?
 
@@ -104,13 +136,7 @@ the proxy **off** (Cloudflare: "DNS only", grey cloud):
 
 Wait until both names resolve to the server, then run the installer.
 
-## One-line install
-
-On Ubuntu or Debian, as root:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo sh
-```
+## Installation details
 
 `install.sh` is only a bootstrap: it downloads the release binary for
 your architecture, verifies its SHA-256 against the release
@@ -144,8 +170,8 @@ curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh \
   | sudo -E sh -s -- --non-interactive --yes --fake-domain www.example.com
 ```
 
-Pin a release with `DARGAH_VERSION=v0.5.1`. Phase 1 supports Ubuntu
-and Debian only.
+To pin a release, pass `DARGAH_VERSION` through `sudo env` as shown in
+[Quick start](#quick-start). Phase 1 supports Ubuntu and Debian only.
 
 When setup finishes it prints the panel link, for example
 `https://panel.example.com/dargah`. Open it and sign in with the
@@ -209,7 +235,7 @@ sudo dargah uninstall --purge   # remove everything (asks first)
 - **Forgot the panel password** — run `dargah set-password` on the
   server (see above); there is no recovery by email.
 
-## Quick start (development)
+## Development
 
 ```sh
 go build -o dargah ./cmd/dargah
