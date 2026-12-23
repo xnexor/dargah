@@ -16,6 +16,26 @@ small VPS hosts.
 > locally, including against a real nginx and a local ACME test server
 > (Pebble) in isolated prefixes.
 
+## Quick install
+
+On a fresh Ubuntu or Debian server, run one command and answer a few
+questions (domains, ports, panel password, certificate method):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo sh
+```
+
+Before you run it:
+
+- Ubuntu or Debian (amd64 or arm64), with root/sudo access;
+- two domains — one for the decoy site, one for the panel — with DNS
+  records pointing straight at the server (DNS-only, proxy off);
+- port 443 free (nothing else listening on it).
+
+The installer sets up nginx, Dargah, certificates and the panel, then
+prints your panel login link. Full details, prerequisites and
+troubleshooting are further down this page.
+
 ## Why a front?
 
 Today your core (e.g. Xray) usually sits directly on 443/8443/2053.
