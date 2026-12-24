@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sud
 <div dir="ltr">
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo env DARGAH_VERSION=v0.5.1 sh
+curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo env DARGAH_VERSION=v0.5.2 sh
 ```
 
 </div>

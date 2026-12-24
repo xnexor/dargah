@@ -14,7 +14,7 @@ Dargah is an original codebase written in Go, using only the standard
 library. It compiles to a single static binary and is designed for
 small VPS hosts.
 
-> Status: **v0.5.1 — panel, installer, certificate management and the
+> Status: **v0.5.2 — panel, installer, certificate management and the
 > one-line setup flow complete.** Everything is implemented and tested
 > locally, including against a real nginx and a local ACME test server
 > (Pebble) in isolated prefixes.
@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sud
 Or pin a specific release:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo env DARGAH_VERSION=v0.5.1 sh
+curl -fsSL https://raw.githubusercontent.com/xnexor/dargah/main/install.sh | sudo env DARGAH_VERSION=v0.5.2 sh
 ```
 
 Setup asks for the domains, ports, panel password and certificate
