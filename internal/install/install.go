@@ -335,10 +335,16 @@ func (t *tx) rollback() {
 	}
 }
 
+// The panel unit deliberately has no dependency on nginx.service
+// (no Wants/Requires/After): the two have independent lifecycles.
+// nginx holds the fake site and the SNI routes, so restarting the
+// panel must never start, stop or otherwise disturb nginx, and an
+// operator who stopped nginx on purpose (staged install) must not
+// have it pulled back up by a panel restart. nginx is enabled and
+// started by `dargah setup` apply, or by the operator.
 const systemdUnit = `[Unit]
 Description=Dargah panel (loopback only)
-After=network.target nginx.service
-Wants=nginx.service
+After=network.target
 
 [Service]
 Type=simple
@@ -364,7 +370,7 @@ WantedBy=multi-user.target
 
 const certRenewService = `[Unit]
 Description=Dargah certificate renewal check
-After=network-online.target nginx.service
+After=network-online.target
 Wants=network-online.target
 
 [Service]
@@ -556,12 +562,16 @@ func Install(opts Options) error {
 	}
 	o.printf("nginx -t passed")
 
+	// Remember whether nginx was serving before we touch anything:
+	// restarting the panel must leave nginx exactly as it was.
+	nginxWasActive := o.nginxActive()
 	o.systemctl("daemon-reload")
 	o.systemctl("enable", "dargah-panel")
 	// restart (not enable --now): on upgrade the running panel must
 	// pick up the new binary; restart also starts a stopped service.
 	o.systemctl("restart", "dargah-panel")
 	o.systemctl("enable", "--now", "dargah-cert-renew.timer")
+	o.ensureNginxStillActive(nginxWasActive)
 	o.reloadNginx()
 
 	o.printf("installed. Next steps:")
@@ -585,6 +595,31 @@ func (o *Options) systemctl(args ...string) {
 	}
 	if out, err := o.Runner("systemctl", args...); err != nil {
 		o.printf("warning: systemctl %s failed: %s", strings.Join(args, " "), strings.TrimSpace(out))
+	}
+}
+
+// nginxActive reports whether nginx.service is currently active.
+// Real installs only; a DESTDIR install never touches systemd.
+func (o *Options) nginxActive() bool {
+	if o.DestDir != "" {
+		return false
+	}
+	_, err := o.Runner("systemctl", "is-active", "--quiet", "nginx")
+	return err == nil
+}
+
+// ensureNginxStillActive restores nginx if it was serving before a
+// panel restart and is not serving after it. The panel unit carries
+// no nginx dependency, so this is only a safety net for state the
+// restart disturbed indirectly; an nginx the operator stopped on
+// purpose (wasActive=false) is left stopped.
+func (o *Options) ensureNginxStillActive(wasActive bool) {
+	if !wasActive || o.nginxActive() {
+		return
+	}
+	o.printf("nginx was active before the panel restart and is not now; starting it")
+	if out, err := o.Runner("systemctl", "start", "nginx"); err != nil {
+		o.printf("warning: systemctl start nginx failed: %s", strings.TrimSpace(out))
 	}
 }
 

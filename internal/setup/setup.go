@@ -770,6 +770,27 @@ func (o *Options) apply() error {
 		if out, err := o.Runner("systemctl", "restart", "dargah-panel"); err != nil {
 			o.printf("warning: restarting panel: %s", strings.TrimSpace(out))
 		}
+		// nginx was enabled and started above and holds the fake
+		// site and SNI routes; a panel restart must not leave it
+		// down. The panel unit has no nginx dependency, so this
+		// only repairs state disturbed indirectly.
+		if err := o.ensureNginxActive(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureNginxActive starts nginx if it is not active. Setup apply
+// has already enabled nginx, so inactive here means something took
+// it down during the panel restart.
+func (o *Options) ensureNginxActive() error {
+	if _, err := o.Runner("systemctl", "is-active", "--quiet", "nginx"); err == nil {
+		return nil
+	}
+	o.printf("nginx is not active after the panel restart; starting it")
+	if out, err := o.Runner("systemctl", "start", "nginx"); err != nil {
+		return fmt.Errorf("starting nginx after panel restart failed: %s", strings.TrimSpace(out))
 	}
 	return nil
 }

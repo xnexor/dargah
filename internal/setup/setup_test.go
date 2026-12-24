@@ -373,6 +373,35 @@ func TestSetupPortCheckerInjected(t *testing.T) {
 	}
 }
 
+// After setup restarts the panel, nginx (which holds the fake site
+// and SNI routes) must still be serving: if the restart left it
+// down, setup starts it again instead of reporting success with a
+// dead front door.
+func TestEnsureNginxActiveAfterPanelRestart(t *testing.T) {
+	run := func(active bool) ([]string, error) {
+		var calls []string
+		o := &Options{
+			Stdout: &bytes.Buffer{},
+			Runner: func(name string, args ...string) (string, error) {
+				calls = append(calls, name+" "+strings.Join(args, " "))
+				if len(args) > 0 && args[0] == "is-active" && !active {
+					return "inactive", fmt.Errorf("exit status 3")
+				}
+				return "", nil
+			},
+		}
+		return calls, o.ensureNginxActive()
+	}
+	calls, err := run(false)
+	if err != nil || len(calls) != 2 || calls[1] != "systemctl start nginx" {
+		t.Errorf("nginx down: calls=%v err=%v, want is-active then start", calls, err)
+	}
+	calls, err = run(true)
+	if err != nil || len(calls) != 1 {
+		t.Errorf("nginx up: calls=%v err=%v, want only is-active", calls, err)
+	}
+}
+
 func TestDefaultPanelDomain(t *testing.T) {
 	for fake, want := range map[string]string{
 		"www.example.com":    "panel.example.com",

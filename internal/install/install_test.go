@@ -347,6 +347,92 @@ func TestInstallPreservesNginxConfPermissions(t *testing.T) {
 	}
 }
 
+// The panel and nginx have independent lifecycles: restarting the
+// panel must never start, stop or order against nginx. nginx holds
+// the fake site and the SNI routes, so coupling the two units meant
+// a panel restart could disturb the front door, and reinstalling
+// restored the coupling an operator had removed by hand.
+func TestUnitsDecoupledFromNginx(t *testing.T) {
+	for name, unit := range map[string]string{
+		"panel":      systemdUnit,
+		"cert-renew": certRenewService,
+	} {
+		for _, line := range strings.Split(unit, "\n") {
+			line = strings.TrimSpace(line)
+			for _, directive := range []string{
+				"Wants=", "Requires=", "BindsTo=", "PartOf=",
+				"Conflicts=", "After=", "Before=", "ExecStop=",
+			} {
+				if strings.HasPrefix(line, directive) &&
+					strings.Contains(line, "nginx") {
+					t.Errorf("%s unit couples to nginx: %q", name, line)
+				}
+			}
+		}
+	}
+}
+
+// Reinstalling (upgrade/repair) rewrites the unit file; it must not
+// bring back a Wants=nginx coupling, whether the previous unit was
+// the old coupled one or an operator-edited decoupled one.
+func TestReinstallDoesNotRestoreNginxWants(t *testing.T) {
+	opts, dest, _ := testOptions(t, goodModules)
+	if err := Install(opts); err != nil {
+		t.Fatal(err)
+	}
+	unitPath := filepath.Join(dest, "etc/systemd/system/dargah-panel.service")
+	for _, previous := range []string{
+		"[Unit]\nAfter=network.target nginx.service\nWants=nginx.service\n",
+		"[Unit]\nAfter=network.target\n",
+	} {
+		if err := os.WriteFile(unitPath, []byte(previous), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := Install(opts); err != nil {
+			t.Fatal(err)
+		}
+		unit, err := os.ReadFile(unitPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(unit), "Wants=nginx") ||
+			strings.Contains(string(unit), "After=network.target nginx") {
+			t.Errorf("reinstall restored nginx coupling:\n%s", unit)
+		}
+	}
+}
+
+// If nginx was serving before the panel restart and is not serving
+// after it, the installer starts it again; if the operator had
+// nginx stopped on purpose, it stays stopped.
+func TestEnsureNginxStillActive(t *testing.T) {
+	run := func(wasActive, activeNow bool) []string {
+		var calls []string
+		o := &Options{
+			Stdout: &bytes.Buffer{},
+			Runner: func(name string, args ...string) (string, error) {
+				calls = append(calls, name+" "+strings.Join(args, " "))
+				if len(args) > 0 && args[0] == "is-active" && !activeNow {
+					return "inactive", fmt.Errorf("exit status 3")
+				}
+				return "", nil
+			},
+		}
+		o.ensureNginxStillActive(wasActive)
+		return calls
+	}
+	if calls := run(true, false); len(calls) != 2 ||
+		calls[1] != "systemctl start nginx" {
+		t.Errorf("was active, now down: calls = %v, want is-active then start", calls)
+	}
+	if calls := run(true, true); len(calls) != 1 {
+		t.Errorf("was active, still active: calls = %v, want only is-active", calls)
+	}
+	if calls := run(false, false); len(calls) != 0 {
+		t.Errorf("was stopped on purpose: calls = %v, want none", calls)
+	}
+}
+
 func TestUnitHasNginxPathsAndRestartOnInstall(t *testing.T) {
 	for _, want := range []string{
 		"ReadWritePaths=/etc/dargah /var/lib/dargah -/var/www -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/run/nginx.pid",
